@@ -651,36 +651,145 @@ export function TreasuryScreen({
     return { total, byTreasury, totalCount };
   }, [bookings, shiftData?.date, settings.treasuries]);
 
+  const mainTreasuryId = useMemo(() => {
+    return resolveMainTreasury(settings.treasuries).id;
+  }, [settings.treasuries]);
+
+  const isShiftClosingTransferTrx = (t: any): boolean => {
+    if (!t) return false;
+    if (
+      t.isZeroing ||
+      t.isShiftZeroing ||
+      t.isShiftSweep ||
+      t.isClosing ||
+      t.subCategory === 'shift_zeroing' ||
+      t.subCategory === 'shift_sweep'
+    ) {
+      return true;
+    }
+    const id = String(t.id || '').toUpperCase();
+    const desc = String(t.description || '').toLowerCase();
+    const cat = String(t.category || '').toLowerCase();
+
+    if (
+      id.startsWith('TRX-SWP-OUT-') ||
+      id.startsWith('TRX-SWP-IN-') ||
+      id.startsWith('TRX-CLOSE-')
+    ) {
+      return true;
+    }
+    if (
+      (id.startsWith('TRX-OUT-') || id.startsWith('TRX-IN-')) &&
+      (desc.includes('تصفير') || desc.includes('إغلاق') || desc.includes('اغلاق') || desc.includes('توريد'))
+    ) {
+      return true;
+    }
+    return (
+      desc.includes('تحويل إغلاق وردية') ||
+      desc.includes('تحويل اغلاق وردية') ||
+      desc.includes('تصفير') ||
+      desc.includes('نقل الرصيد') ||
+      desc.includes('نقل رصيد') ||
+      desc.includes('ترحيل رصيد') ||
+      desc.includes('تحويل تصفير') ||
+      desc.includes('إغلاق وردية') ||
+      desc.includes('اغلاق وردية') ||
+      desc.includes('إغلاق الخزائن') ||
+      desc.includes('اغلاق الخزائن') ||
+      desc.includes('توريد رصيد') ||
+      cat === 'shift_zeroing' ||
+      cat === 'zeroing' ||
+      cat === 'shift_sweep' ||
+      cat.includes('تصفير')
+    );
+  };
+
+  const isAnyTransferTrx = (t: any): boolean => {
+    if (!t) return false;
+    if (isShiftClosingTransferTrx(t)) return true;
+    const id = String(t.id || '').toUpperCase();
+    const cat = String(t.category || '').toLowerCase();
+    const expCat = String(t.expenseCategory || t.expense_category || '').toLowerCase();
+    const desc = String(t.description || '').toLowerCase();
+    return (
+      cat === 'transfer' ||
+      cat.includes('transfer') ||
+      cat.includes('تحويل') ||
+      expCat === 'transfer' ||
+      expCat.includes('transfer') ||
+      expCat.includes('تحويل') ||
+      id.includes('TRF') ||
+      desc.includes('تحويل إلى') ||
+      desc.includes('تحويل الى') ||
+      desc.includes('تحويل من') ||
+      desc.includes('تحويل بين الخزن')
+    );
+  };
+
+  // الحركات المفلترة حسب الفترة الزمنية المحددة (إن وجدت) لتنعكس على بطاقات الخزائن والرصيد
+  const dateFilteredTransactions = useMemo(() => {
+    let list = unifiedTransactions;
+    if (fromDate) {
+      const from = parseDbDateTime(fromDate);
+      list = list.filter(t => parseDbDateTime(t.date) >= from);
+    }
+    if (toDate) {
+      const to = parseDbDateTime(toDate);
+      to.setHours(23, 59, 59, 999);
+      list = list.filter(t => parseDbDateTime(t.date) <= to);
+    }
+    return list;
+  }, [unifiedTransactions, fromDate, toDate]);
+
   const getTreasuryTotals = (tId: string) => {
+    const isMain = tId === mainTreasuryId;
+
     // كل حركة مالية تنتمي بشكل قطعي وحصري لخزينة واحدة فقط - فصل صارم يمنع أي تسرب مالي نهائياً
-    const trxs = unifiedTransactions.filter(t => {
+    const trxs = dateFilteredTransactions.filter(t => {
       const assignedId = getTransactionTargetTreasuryId(t, settings.treasuries);
       return assignedId === tId;
     });
 
+    // للخزينة الرئيسية: يدخلها جميع تحويلات إغلاق الوردية من الخزائن الأخرى + أي إيداعات
+    // لباقي الخزائن (كاش الدرج، فيزا، انستاباي، فودافون كاش...): استبعاد تحويلات الإغلاق/التصفير من المقبوضات والمدفوعات
+    // حتى يعكس الصافي إجمالي الدخل الفعلي مطروحاً منه المصروفات والمدفوعات الفعلية الصادرة منها فقط عن الفترة المحددة
+    const inTrxs = trxs.filter(t => {
+      if (t.type !== 'in') return false;
+      if (!isMain && isShiftClosingTransferTrx(t)) return false;
+      return true;
+    });
+
+    const outTrxs = trxs.filter(t => {
+      const isOut = t.type === 'out' || (t.type as string) === 'expense';
+      if (!isOut) return false;
+      // استبعاد تحويلات إغلاق الوردية (التصفير/التوريد للخزينة الرئيسية) من المدفوعات حتى لا تضخم المصروفات أو تعطي عجزاً وهمياً
+      if (isShiftClosingTransferTrx(t)) return false;
+      return true;
+    });
+
     // Inflows (المقبوضات والإيرادات)
-    const totalCustody = trxs
-      .filter(t => t.type === 'in' && (t.category === 'عهدة افتتاحية' || t.category === 'initial_cash'))
+    const totalCustody = inTrxs
+      .filter(t => t.category === 'عهدة افتتاحية' || t.category === 'initial_cash')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalSales = trxs
-      .filter(t => t.type === 'in' && (t.category === 'sales' || t.category === 'مبيعات'))
+    const totalSales = inTrxs
+      .filter(t => t.category === 'sales' || t.category === 'مبيعات')
       .reduce((sum, t) => sum + t.amount, 0);
 
     // مقدمات الحجز (العربون) - بند مستقل واضح لأنها أموال دخلت فعلياً للمحل
-    const totalBookingAdvances = trxs
-      .filter(t => t.type === 'in' && (t.category === 'مقدم حجز' || t.category === 'booking_advance' || t.category === 'advance'))
+    const totalBookingAdvances = inTrxs
+      .filter(t => t.category === 'مقدم حجز' || t.category === 'booking_advance' || t.category === 'advance')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalDeposits = trxs
-      .filter(t => t.type === 'in' && (t.category === 'deposit' || t.category === 'partner_deposit'))
+    const totalDeposits = inTrxs
+      .filter(t => t.category === 'deposit' || t.category === 'partner_deposit')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalTransfersIn = trxs
-      .filter(t => t.type === 'in' && t.category === 'transfer')
+    const totalTransfersIn = inTrxs
+      .filter(t => t.category === 'transfer' || isAnyTransferTrx(t))
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const isStaffAdvance = (t: Transaction) => {
+    const isStaffAdvanceLocal = (t: Transaction) => {
       const isOut = t.type === 'out' || (t.type as string) === 'expense';
       if (!isOut) return false;
       const cat = (t.category || '').toLowerCase();
@@ -697,53 +806,53 @@ export function TreasuryScreen({
       );
     };
 
-    // Outflows (المدفوعات والمصروفات)
-    const totalExpenses = trxs
+    // Outflows (المدفوعات والمصروفات الفعلية فقط بدون تحويلات الإغلاق)
+    const totalExpenses = outTrxs
       .filter(t => {
-        const isOut = t.type === 'out' || (t.type as string) === 'expense';
-        if (!isOut) return false;
-        if (isStaffAdvance(t)) return false;
+        if (isStaffAdvanceLocal(t)) return false;
+        if (isAnyTransferTrx(t)) return false;
         const cat = (t.category || '').toLowerCase();
         const expCat = ((t as any).expenseCategory || (t as any).expense_category || '').toLowerCase();
         if (cat === 'sales' || cat === 'مبيعات' || expCat === 'sales' || expCat === 'مبيعات') return false;
         if (cat === 'booking_advance' || cat === 'مقدم حجز' || expCat === 'booking_advance' || expCat === 'مقدم حجز') return false;
-        if (cat === 'purchase' || cat === 'مشتريات' || cat === 'supplier_payment' || cat === 'supplier' || cat === 'سداد مورد') return false;
-        if (cat === 'salary' || cat === 'رواتب' || cat === 'راتب') return false;
-        if (cat === 'commission' || cat === 'commission_payout' || cat === 'عمولة') return false;
+        if (cat === 'purchase' || cat === 'مشتريات' || cat === 'supplier_payment' || cat === 'supplier' || cat === 'سداد مورد' || expCat === 'purchase' || expCat === 'supplier_payment' || expCat === 'supplier') return false;
+        if (cat === 'salary' || cat === 'salaries' || cat === 'رواتب' || cat === 'راتب' || expCat === 'salary' || expCat === 'salaries') return false;
+        if (cat === 'commission' || cat === 'commission_payout' || cat === 'عمولة' || expCat === 'commission' || expCat === 'commission_payout') return false;
+        if (cat === 'withdrawal' || cat === 'partner_withdrawal' || cat === 'deposit' || cat === 'partner_deposit' || cat === 'partner_profit' || expCat === 'withdrawal' || expCat === 'partner_withdrawal') return false;
         return cat === 'expense' || cat === 'مصروفات' || cat.includes('مصروف') || Boolean(expCat);
       })
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalPurchases = trxs
-      .filter(t => t.type === 'out' && (t.category === 'purchase' || t.category === 'مشتريات'))
+    const totalPurchases = outTrxs
+      .filter(t => t.category === 'purchase' || t.category === 'مشتريات')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalSupplierPayments = trxs
-      .filter(t => t.type === 'out' && (t.category === 'supplier_payment' || t.category === 'supplier' || t.category === 'سداد مورد'))
+    const totalSupplierPayments = outTrxs
+      .filter(t => t.category === 'supplier_payment' || t.category === 'supplier' || t.category === 'سداد مورد')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalSalaries = trxs
-      .filter(t => t.type === 'out' && (t.category === 'salary' || t.category === 'رواتب' || t.category === 'راتب'))
+    const totalSalaries = outTrxs
+      .filter(t => t.category === 'salary' || t.category === 'salaries' || t.category === 'رواتب' || t.category === 'راتب')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalAdvances = trxs
-      .filter(isStaffAdvance)
+    const totalAdvances = outTrxs
+      .filter(isStaffAdvanceLocal)
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalCommissions = trxs
-      .filter(t => t.type === 'out' && (t.category === 'commission' || t.category === 'commission_payout' || t.category === 'عمولة'))
+    const totalCommissions = outTrxs
+      .filter(t => t.category === 'commission' || t.category === 'commission_payout' || t.category === 'عمولة')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalTransfersOut = trxs
-      .filter(t => t.type === 'out' && t.category === 'transfer')
+    const totalTransfersOut = outTrxs
+      .filter(t => isAnyTransferTrx(t))
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalWithdrawals = trxs
-      .filter(t => t.type === 'out' && (t.category === 'withdrawal' || t.category === 'partner_withdrawal'))
+    const totalWithdrawals = outTrxs
+      .filter(t => t.category === 'withdrawal' || t.category === 'partner_withdrawal')
       .reduce((sum, t) => sum + t.amount, 0);
 
-    const totalIn = trxs.filter(t => t.type === 'in').reduce((sum, t) => sum + t.amount, 0);
-    const totalOut = trxs.filter(t => t.type === 'out' || (t.type as string) === 'expense').reduce((sum, t) => sum + t.amount, 0);
+    const totalIn = inTrxs.reduce((sum, t) => sum + t.amount, 0);
+    const totalOut = outTrxs.reduce((sum, t) => sum + t.amount, 0);
 
     return { 
       totalIn, 
@@ -831,13 +940,25 @@ export function TreasuryScreen({
     } else if (categoryFilter === 'sales') {
       filtered = filtered.filter(t => t.category === 'sales' || t.category === 'مبيعات' || t.category === 'booking_advance' || t.category === 'مقدم حجز');
     } else if (categoryFilter === 'expense') {
-      filtered = filtered.filter(t => !isStaffAdvance(t) && ((t.type as string) === 'expense' || t.category === 'expense' || t.category === 'مصروفات' || t.category?.includes('مصروف') || Boolean((t as any).expenseCategory)));
+      filtered = filtered.filter(t => {
+        const isOut = t.type === 'out' || (t.type as string) === 'expense';
+        if (!isOut || isStaffAdvance(t) || isAnyTransferTrx(t)) return false;
+        const cat = (t.category || '').toLowerCase();
+        const expCat = ((t as any).expenseCategory || (t as any).expense_category || '').toLowerCase();
+        if (cat === 'sales' || cat === 'مبيعات' || expCat === 'sales' || expCat === 'مبيعات') return false;
+        if (cat === 'booking_advance' || cat === 'مقدم حجز' || expCat === 'booking_advance' || expCat === 'مقدم حجز') return false;
+        if (cat === 'purchase' || cat === 'مشتريات' || cat === 'supplier_payment' || cat === 'supplier' || cat === 'سداد مورد' || expCat === 'purchase' || expCat === 'supplier_payment' || expCat === 'supplier') return false;
+        if (cat === 'salary' || cat === 'salaries' || cat === 'رواتب' || cat === 'راتب' || expCat === 'salary' || expCat === 'salaries') return false;
+        if (cat === 'commission' || cat === 'commission_payout' || cat === 'عمولة' || expCat === 'commission' || expCat === 'commission_payout') return false;
+        if (cat === 'withdrawal' || cat === 'partner_withdrawal' || cat === 'deposit' || cat === 'partner_deposit' || cat === 'partner_profit' || expCat === 'withdrawal' || expCat === 'partner_withdrawal') return false;
+        return cat === 'expense' || cat === 'مصروفات' || cat.includes('مصروف') || Boolean(expCat);
+      });
     } else if (categoryFilter === 'purchases') {
       filtered = filtered.filter(t => t.category === 'purchase' || t.category === 'مشتريات' || t.category === 'supplier_payment' || t.category === 'supplier');
     } else if (categoryFilter === 'payroll') {
-      filtered = filtered.filter(t => t.category === 'salary' || t.category === 'رواتب' || isStaffAdvance(t) || t.category === 'commission_payout' || t.category === 'commission');
+      filtered = filtered.filter(t => t.category === 'salary' || t.category === 'salaries' || t.category === 'رواتب' || isStaffAdvance(t) || t.category === 'commission_payout' || t.category === 'commission');
     } else if (categoryFilter === 'transfer') {
-      filtered = filtered.filter(t => t.category === 'transfer' || t.id.includes('TRF'));
+      filtered = filtered.filter(t => isAnyTransferTrx(t));
     } else if (categoryFilter === 'deposit_withdraw') {
       filtered = filtered.filter(t => t.category === 'deposit' || t.category === 'withdrawal' || t.category === 'partner_deposit' || t.category === 'partner_withdrawal');
     }
@@ -886,8 +1007,15 @@ export function TreasuryScreen({
   };
 
   const totalBranchBalance = useMemo(() => {
-    return settings.treasuries.reduce((sum, t) => sum + getTreasuryTotals(t.id).balance, 0);
-  }, [settings.treasuries, unifiedTransactions]);
+    // حساب الرصيد الحقيقي الصافي للفرع من الحركات المفلترة (تلغي تحويلات إغلاق الوردية بعضها البعض تلقائياً دون ازدواجية)
+    const totalInAll = dateFilteredTransactions
+      .filter(t => t.type === 'in')
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    const totalOutAll = dateFilteredTransactions
+      .filter(t => t.type === 'out' || (t.type as string) === 'expense')
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    return totalInAll - totalOutAll;
+  }, [dateFilteredTransactions]);
 
   const handleExportExcel = () => {
     const headers = ['رقم الحركة', 'التاريخ والوقت', 'الخزينة', 'المستخدم / الكاشير', 'نوع الحركة', 'التصنيف', 'البيان والتفاصيل', 'المبلغ (SAR)'];
