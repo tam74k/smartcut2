@@ -410,6 +410,10 @@ export function EmployeesScreen({
     const fullDateTime = `${effectiveActionDate} ${formattedTime}`;
 
     if (quickActionForm.type === 'advance') {
+      if (!shiftData?.isOpen) {
+        alert('⛔ لا يمكن إصدار سلفة أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+        return;
+      }
       if (quickActionForm.amount <= 0) {
         alert('الرجاء إدخال مبلغ صحيح للسلفة');
         return;
@@ -426,6 +430,8 @@ export function EmployeesScreen({
         id: 'TRX-ADV-' + Math.random().toString(36).substring(2, 9),
         date: `${effectiveActionDate}T${currentTimeStr}`,
         shiftDate: shiftData?.isOpen ? shiftData.date : undefined,
+        shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+        shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
         type: 'out',
         amount: quickActionForm.amount,
         category: 'hr_advance',
@@ -948,6 +954,7 @@ export function EmployeesScreen({
       const updatedEmp = { ...emp };
 
       if (modalType === 'advance') {
+        if (!shiftData?.isOpen) { alert('⛔ لا يمكن إصدار سلفة أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.'); return emp; }
         if (!advanceForm.treasuryId) { alert('اختر الخزينة'); return emp; }
         if (advanceForm.amount <= 0) { alert('المبلغ غير صحيح'); return emp; }
         
@@ -965,6 +972,8 @@ export function EmployeesScreen({
           id: 'TRX-ADV-' + Math.random().toString(36).substring(2, 9),
           date: `${effectiveAdvanceDate}T${currentTimeStr}`,
           shiftDate: shiftData?.isOpen ? shiftData.date : undefined,
+          shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+          shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
           type: 'out',
           amount: advanceForm.amount,
           category: 'hr_advance',

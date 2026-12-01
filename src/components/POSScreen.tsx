@@ -548,6 +548,10 @@ export function POSScreen({
       setQuickExpenseError('الرجاء اختيار الخزينة المسحوب منها');
       return;
     }
+    if (!shiftData?.isOpen) {
+      setQuickExpenseError('⛔ لا يمكن تسجيل مصروفات والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
 
     setIsSubmittingQuickExpense(true);
     setQuickExpenseError('');
@@ -723,6 +727,11 @@ export function POSScreen({
       return;
     }
 
+    if (!shiftData?.isOpen) {
+      alert('⛔ لا يمكن إصدار سلفة أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
+
     try {
       setIsSavingAdvance(true);
       const treasuryName = settings.treasuries?.find(t => t.id === advanceTreasuryId)?.name || 'الخزينة الرئيسية';
@@ -745,6 +754,8 @@ export function POSScreen({
         id: trxId,
         date: `${effectiveAdvDate}T${currentTimeStr}`,
         shiftDate: shiftData?.isOpen ? shiftData.date : undefined,
+        shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+        shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
         type: 'out',
         amount: amt,
         category: 'hr_advance',

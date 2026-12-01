@@ -304,6 +304,10 @@ export function ExpensesScreen({
       setErrorMsg('عذراً، هذا الحساب مخصص للقراءة فقط ولا يملك صلاحية حفظ أو تعديل المصروفات. يرجى الرجوع لمدير النظام (Admin).');
       return;
     }
+    if (!editingExpenseId && !shiftData?.isOpen) {
+      setErrorMsg('⛔ لا يمكن تسجيل مصروفات والوردية مغلقة! يرجى فتح الوردية أولاً لضمان دقة حسابات الخزينة.');
+      return;
+    }
     if (!amount || amount <= 0) {
       setErrorMsg('الرجاء إدخال مبلغ صحيح');
       return;

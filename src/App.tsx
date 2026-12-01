@@ -2814,30 +2814,99 @@ export default function App() {
         ? (shiftData.date + 'T' + salonNow.timeWithSeconds) 
         : getNowLocalDateTimeStr();
 
-      // 1. تحديد فواتير هذه الوردية فقط
-      const shiftInvoices = branchInvoices.filter(i => 
-        i.status !== 'cancelled' && 
-        (
-          (effectiveShiftCode && ((i.shiftCode && i.shiftCode === effectiveShiftCode) || ((i as any).shift_code && (i as any).shift_code === effectiveShiftCode))) ||
-          (effectiveShiftId && (i.shiftId === effectiveShiftId || (i as any).shift_id === effectiveShiftId)) ||
-          (shiftDateStr && (i.date.startsWith(shiftDateStr) || (i.shiftDate && i.shiftDate === shiftDateStr) || ((i as any).created_at && (i as any).created_at.startsWith(shiftDateStr))))
-        )
-      );
+      // 0. جلب أحدث الحركات والفواتير مباشرة من السيرفر قبل حساب الإغلاق لمنع ضياع أي حركة أو ترحيل من أجهزة أخرى
+      let allLatestTransactions = transactions;
+      let freshBranchTransactions = branchTransactions;
+      let freshBranchInvoices = branchInvoices;
+      try {
+        if (settings?.salonId) {
+          const [serverTrxs, serverInvs] = await Promise.all([
+            DB.fetchTransactions(settings.salonId),
+            DB.fetchInvoices(settings.salonId)
+          ]);
+          if (Array.isArray(serverTrxs) && serverTrxs.length > 0) {
+            const mappedServerTrxs = serverTrxs.map(dbTransactionToApp);
+            const serverIds = new Set(mappedServerTrxs.map((t: any) => t.id));
+            const localOnly = transactions.filter(t => !serverIds.has(t.id));
+            allLatestTransactions = [...mappedServerTrxs, ...localOnly];
+            freshBranchTransactions = activeBranchId
+              ? allLatestTransactions.filter(t => !t.branchId || t.branchId === activeBranchId)
+              : allLatestTransactions;
+          }
+          if (Array.isArray(serverInvs) && serverInvs.length > 0) {
+            const mappedServerInvs = serverInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id));
+            const serverInvIds = new Set(mappedServerInvs.map((i: any) => i.id));
+            const localOnlyInvs = invoices.filter(i => !serverInvIds.has(i.id));
+            const allLatestInvs = [...mappedServerInvs, ...localOnlyInvs];
+            freshBranchInvoices = activeBranchId
+              ? allLatestInvs.filter(i => !i.branchId || i.branchId === activeBranchId)
+              : allLatestInvs;
+          }
+        }
+      } catch (syncErr) {
+        console.warn('Pre-close server sync fallback to local state:', syncErr);
+      }
 
-      // 2. تحديد الحركات التشغيلية لهذه الوردية فقط (مع استبعاد قاطع لأي تحويلات تصفير سابقة)
-      const shiftOperationalTransactions = branchTransactions.filter(trx => {
+      // تحديد آخر وقت ترحيل إغلاق لوردية سابقة في نفس اليوم (لمنع إعادة سحب حركات قديمة بدون كود وردية)
+      const previousSweepsSameDay = freshBranchTransactions.filter(trx => {
+        const isSwp = trx.subCategory === 'shift_sweep' || trx.subCategory === 'shift_zeroing' || (trx as any).isShiftSweep || (trx as any).isZeroing || String(trx.id || '').startsWith('TRX-SWP-') || trx.description?.includes('تحويل إغلاق وردية');
+        if (!isSwp) return false;
+        const tCode = (trx.shiftCode || (trx as any).shift_code || '').trim();
+        if (effectiveShiftCode && tCode === effectiveShiftCode) return false;
+        const tDate = (trx.shiftDate || (trx as any).shift_date || trx.date || '').split('T')[0].split(' ')[0].trim();
+        return Boolean(shiftDateStr && tDate === shiftDateStr);
+      });
+      const lastPrevSweepTs = previousSweepsSameDay.reduce((maxTs, trx) => {
+        const ts = new Date(trx.date || (trx as any).created_at || 0).getTime();
+        return Number.isFinite(ts) && ts > maxTs ? ts : maxTs;
+      }, 0);
+
+      // 1. تحديد فواتير هذه الوردية فقط (عزل صارم يمنع سحب فواتير ورديات أخرى مغلقة في نفس اليوم)
+      const shiftInvoices = freshBranchInvoices.filter(i => {
+        if (i.status === 'cancelled') return false;
+        const invCode = (i.shiftCode || (i as any).shift_code || '').trim();
+        const invShiftId = (i.shiftId || (i as any).shift_id || '').trim();
+
+        // إذا كانت الفاتورة مرتبطة بكود وردية أو معرف وردية، يجب أن تطابق الوردية الحالية حصراً
+        if (invCode || invShiftId) {
+          if (effectiveShiftCode && (invCode === effectiveShiftCode || invShiftId === effectiveShiftCode)) return true;
+          if (effectiveShiftId && (invShiftId === effectiveShiftId || invCode === effectiveShiftId)) return true;
+          return false; // تخص وردية أخرى -> استبعاد قاطع
+        }
+
+        // فقط للحركات القديمة غير الموسومة بكود وردية: مطابقة بالتاريخ وبشرط أنها بعد آخر ترحيل سابق في نفس اليوم
+        const invDateMatch = Boolean(shiftDateStr && (i.date.startsWith(shiftDateStr) || (i.shiftDate && i.shiftDate === shiftDateStr) || ((i as any).created_at && (i as any).created_at.startsWith(shiftDateStr))));
+        if (!invDateMatch) return false;
+        if (lastPrevSweepTs > 0) {
+          const invTs = new Date(i.date || (i as any).created_at || 0).getTime();
+          return Number.isFinite(invTs) && invTs > lastPrevSweepTs;
+        }
+        return true;
+      });
+
+      // 2. تحديد الحركات التشغيلية لهذه الوردية فقط (مع استبعاد قاطع لأي تحويلات تصفير أو ورديات أخرى)
+      const shiftOperationalTransactions = freshBranchTransactions.filter(trx => {
         if (trx.subCategory === 'shift_sweep' || trx.subCategory === 'shift_zeroing' || (trx as any).isShiftSweep || (trx as any).isZeroing) return false;
-        if (trx.description?.includes('تحويل إغلاق وردية') || trx.description?.includes('تصفير')) return false;
+        if (String(trx.id || '').startsWith('TRX-SWP-') || trx.description?.includes('تحويل إغلاق وردية') || trx.description?.includes('تصفير')) return false;
 
         const trxCode = (trx.shiftCode || (trx as any).shift_code || '').trim();
         const trxShiftId = (trx.shiftId || (trx as any).shift_id || '').trim();
+
+        // إذا كانت الحركة مرتبطة بكود وردية أو معرف وردية، يجب أن تطابق الوردية الحالية حصراً
+        if (trxCode || trxShiftId) {
+          if (effectiveShiftCode && (trxCode === effectiveShiftCode || trxShiftId === effectiveShiftCode)) return true;
+          if (effectiveShiftId && (trxShiftId === effectiveShiftId || trxCode === effectiveShiftId)) return true;
+          return false; // تخص وردية أخرى -> استبعاد قاطع لمنع التكرار نهائياً
+        }
+
         const trxDate = (trx.shiftDate || (trx as any).shift_date || trx.date || '').split('T')[0].split(' ')[0].trim();
-
-        if (effectiveShiftCode && (trxCode === effectiveShiftCode || trxShiftId === effectiveShiftCode)) return true;
-        if (effectiveShiftId && (trxShiftId === effectiveShiftId || trxCode === effectiveShiftId)) return true;
-        if (shiftDateStr && (trxDate === shiftDateStr || trx.date?.startsWith(shiftDateStr))) return true;
-
-        return false;
+        const dateMatches = Boolean(shiftDateStr && (trxDate === shiftDateStr || trx.date?.startsWith(shiftDateStr)));
+        if (!dateMatches) return false;
+        if (lastPrevSweepTs > 0) {
+          const trxTs = new Date(trx.date || (trx as any).created_at || 0).getTime();
+          return Number.isFinite(trxTs) && trxTs > lastPrevSweepTs;
+        }
+        return true;
       });
 
       // 3. تصفير جميع الخزائن غير الرئيسية ونقل صافي مبالغها في هذه الوردية فقط إلى الخزينة الرئيسية
@@ -2846,12 +2915,20 @@ export default function App() {
       definedTreasuries.forEach(t => {
         if (t.id === mainTreasury.id) return;
 
-        // الحماية الصارمة من التكرار: إذا كانت هناك حركة توريد مسجلة مسبقاً لهذه الوردية وهذه الخزينة، لا تكررها
-        const alreadySwept = transactions.some(trx => 
-          ((trx.shiftCode === effectiveShiftCode || (trx as any).shift_code === effectiveShiftCode) ||
-           (trx.shiftDate === shiftDateStr && trx.description?.includes(effectiveShiftCode))) &&
-          (trx.subCategory === 'shift_sweep' || (trx as any).isShiftSweep) &&
-          (trx.treasury === t.id || (trx as any).treasuryId === t.id)
+        const cleanCode = effectiveShiftCode.replace(/[^A-Za-z0-9]/g, '');
+        const outId = `TRX-SWP-OUT-${cleanCode}-${t.id}`;
+        const inId = `TRX-SWP-IN-${cleanCode}-${t.id}`;
+
+        // الحماية الصارمة من التكرار (تفحص السجل المحدّث من السيرفر والمحلي بالمعرف والكود)
+        const alreadySwept = allLatestTransactions.some(trx => 
+          trx.id === outId ||
+          trx.id === inId ||
+          (
+            ((trx.shiftCode === effectiveShiftCode || (trx as any).shift_code === effectiveShiftCode) ||
+             (trx.shiftDate === shiftDateStr && trx.description?.includes(effectiveShiftCode))) &&
+            (trx.subCategory === 'shift_sweep' || (trx as any).isShiftSweep || String(trx.id || '').startsWith('TRX-SWP-')) &&
+            (trx.treasury === t.id || (trx as any).treasuryId === t.id)
+          )
         );
         if (alreadySwept) return;
 
@@ -2882,10 +2959,6 @@ export default function App() {
 
         // د) إذا كان صافي الوردية موجباً، يتم توريده بالكامل إلى الخزينة الرئيسية لتصفير الخزينة لهذه الوردية
         if (netShiftAmount > 0) {
-          const cleanCode = effectiveShiftCode.replace(/[^A-Za-z0-9]/g, '');
-          const outId = `TRX-SWP-OUT-${cleanCode}-${t.id}`;
-          const inId = `TRX-SWP-IN-${cleanCode}-${t.id}`;
-
           sweepTransactions.push({
             id: outId,
             salonId: settings.salonId,

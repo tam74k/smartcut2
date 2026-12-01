@@ -206,6 +206,10 @@ export function TreasuryScreen({
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
+    if ((modalType === 'withdraw' || modalType === 'transfer') && !shiftData?.isOpen) {
+      alert('⛔ لا يمكن صرف نقدية أو تحويل أرصدة أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
     if (amount <= 0) {
       alert('المبلغ غير صحيح');
       return;
@@ -385,6 +389,11 @@ export function TreasuryScreen({
 
     if (trx.id.startsWith('TRX-INV-')) {
       alert('هذه الحركة مسجلة تلقائياً من فاتورة مبيعات. لحذفها، يرجى حذف الفاتورة أو إلغاؤها من شاشة الفواتير.');
+      return;
+    }
+
+    if (isShiftClosingTransferTrx(trx)) {
+      alert('⛔ لا يمكن حذف حركة ترحيل إغلاق الوردية (تصفير الخزائن) يدوياً لمنع اختلال أرصدة الخزائن وفقدان الترحيل.');
       return;
     }
 

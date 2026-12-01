@@ -102,6 +102,11 @@ export function SuppliersScreen({
 
     const amountNum = Number(paymentForm.amount);
     
+    if (!shiftData?.isOpen) {
+      alert('⛔ لا يمكن سداد دفعة مورد أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
+
     const newPayment: SupplierPayment = {
       id: 'SPAY-' + Math.random().toString(36).substr(2, 9),
       supplierId: paymentForm.supplierId,
@@ -127,6 +132,8 @@ export function SuppliersScreen({
       id: 'TRX-' + Math.random().toString(36).substring(2,9),
       date: trxDate,
       shiftDate: effectiveShiftDate,
+      shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+      shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
       type: 'out',
       amount: amountNum,
       category: 'supplier_payment',

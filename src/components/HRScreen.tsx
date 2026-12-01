@@ -2294,6 +2294,10 @@ export function HRScreen({
       alert('عذراً، ليس لديك صلاحية صرف العمولات.');
       return;
     }
+    if (!shiftData?.isOpen) {
+      alert('⛔ لا يمكن صرف عمولات أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
     if (!commEmpId) {
       alert('الرجاء اختيار الموظف المستحق للعمولة');
       return;
@@ -2688,6 +2692,11 @@ export function HRScreen({
       if (!proceed) return;
     }
 
+    if (!shiftData?.isOpen) {
+      alert('⛔ لا يمكن تسجيل سلفة أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
+      return;
+    }
+
     setIsSavingAdvance(true);
     try {
       const targetEmp = employees.find(e => e.id === newAdvanceForm.empId);
@@ -2715,6 +2724,8 @@ export function HRScreen({
         id: trxId,
         date: `${effectiveAdvanceDate}T${currentTimeStr}`,
         shiftDate: shiftData?.isOpen ? shiftData.date : undefined,
+        shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+        shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
         type: 'out',
         amount: amt,
         category: 'hr_advance',
@@ -3178,6 +3189,10 @@ export function HRScreen({
   const handleDisburseSalaries = async (targetEmpIds: string[]) => {
     if (!canDisburseSalaries) {
       alert('عذراً، ليس لديك صلاحية صرف مسير الرواتب.');
+      return;
+    }
+    if (!shiftData?.isOpen) {
+      alert('⛔ لا يمكن صرف الرواتب أو خروج أي مبالغ والوردية مغلقة! يرجى فتح الوردية أولاً.');
       return;
     }
     if (!targetEmpIds || targetEmpIds.length === 0) {
