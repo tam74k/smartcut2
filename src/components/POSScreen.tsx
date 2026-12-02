@@ -589,12 +589,16 @@ export function POSScreen({
         userId: currentUser?.id
       } as any;
 
-      // حفظ المصروف في قاعدة البيانات
-      await DB.saveTransaction(newTrx, settings.salonId);
+      // حفظ المصروف في قاعدة البيانات مع التحقق الصارم من نجاح الحفظ قبل الطباعة
+      const saved = await DB.saveTransaction(newTrx, settings.salonId);
+      if (!saved) {
+        setQuickExpenseError('⛔ تعذر حفظ المصروف على السيرفر (تحقق من اتصال الإنترنت). لم يتم تسجيل المصروف أو طباعة الإيصال، يرجى المحاولة مرة أخرى.');
+        return;
+      }
 
-      // تحديث مصفوفة المعاملات محلياً
+      // تحديث مصفوفة المعاملات محلياً بعد تأكيد الحفظ الفعلي
       if (setTransactions) {
-        setTransactions((prev: any) => [newTrx, ...(prev || [])]);
+        setTransactions((prev: any) => [newTrx, ...(prev || []).filter((t: any) => t.id !== newTrx.id)]);
       }
 
       // طباعة إيصال الصرف الحراري عند تفعيل خيار الطباعة

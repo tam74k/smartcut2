@@ -2308,18 +2308,43 @@ export const DB = {
       };
 
       let attempts = 0;
+      let networkRetries = 0;
       let lastError: any = null;
 
       while (attempts < 8) {
         attempts++;
-        const { error } = await client.from('transactions').upsert(snap, { onConflict: 'id' });
+        let error: any = null;
+        try {
+          const res = await client.from('transactions').upsert(snap, { onConflict: 'id' });
+          error = res.error;
+        } catch (fetchErr: any) {
+          error = { message: fetchErr?.message || 'Network error', isNetwork: true };
+        }
         if (!error) {
           lastError = null;
           break;
         }
 
         lastError = error;
-        const errMsg = error.message || '';
+        const errMsg = String(error.message || '');
+
+        // 0. Transient network / 5xx / timeout errors -> retry with backoff before failing
+        if (
+          error.isNetwork ||
+          errMsg.includes('Failed to fetch') ||
+          errMsg.includes('NetworkError') ||
+          errMsg.includes('timeout') ||
+          errMsg.includes('502') ||
+          errMsg.includes('503') ||
+          errMsg.includes('504')
+        ) {
+          if (networkRetries < 3) {
+            networkRetries++;
+            await new Promise(res => setTimeout(res, 400 * networkRetries));
+            continue;
+          }
+          break;
+        }
 
         // 1. Foreign Key constraints - allow 1 quick pause retry before stripping foreign keys
         if (error.code === '23503' || errMsg.includes('foreign key')) {

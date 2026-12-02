@@ -358,6 +358,7 @@ export function ExpensesScreen({
         }));
       } else {
         const actorName = currentUser?.name || currentUser?.username || 'المستخدم';
+        const assignedShiftCode = isMatchingCurrentShift ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined;
         const newTrx: Transaction = {
           id: 'EXP-' + Math.random().toString(36).substr(2, 9),
           date: tDate,
@@ -372,14 +373,22 @@ export function ExpensesScreen({
           branchId: activeBranchId,
           shiftDate: assignedShiftDate,
           shiftId: assignedShiftId,
+          shiftCode: assignedShiftCode,
           createdBy: actorName,
           userName: actorName,
           userId: currentUser?.id
         } as any;
-        setTransactions((prev: Transaction[]) => [newTrx, ...(prev || []).filter(t => t.id !== newTrx.id)]);
-        await DB.saveTransaction(newTrx, settings.salonId);
 
-        // طباعة إيصال المصروف الحراري فوراً عند الإضافة (مشابه لإيصال السلفة)
+        // التأكيد الصارم من الحفظ على السيرفر قبل إضافته للحالة المحلية أو طباعة الإيصال
+        const saved = await DB.saveTransaction(newTrx, settings.salonId);
+        if (!saved) {
+          setErrorMsg('⛔ تعذر حفظ المصروف على السيرفر (تحقق من اتصال الإنترنت). لم يتم تسجيل المصروف أو طباعة الإيصال، يرجى المحاولة مرة أخرى.');
+          return;
+        }
+
+        setTransactions((prev: Transaction[]) => [newTrx, ...(prev || []).filter(t => t.id !== newTrx.id)]);
+
+        // طباعة إيصال المصروف الحراري فقط بعد تأكيد الحفظ الفعلي في قاعدة البيانات
         handlePrintExpenseReceipt(newTrx);
       }
       setShowAddModal(false);
