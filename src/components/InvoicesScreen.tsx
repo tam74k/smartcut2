@@ -4,9 +4,10 @@ import {
   Search, Filter, Printer, XCircle, Edit, CheckCircle, ChevronDown, 
   ChevronUp, Image as ImageIcon, Wrench, Eye, X, Trash2, RotateCcw,
   FileSpreadsheet, Hourglass, Gift, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
-  MessageCircle, Copy, Check, Lock, ArrowLeft, ArrowRight
+  MessageCircle, Copy, Check, Lock, ArrowLeft, ArrowRight, Download
 } from 'lucide-react';
 import { DB } from '../services/db';
+import { exportToExcel } from '../utils/exportExcel';
 import { InvoicesImportModal } from './InvoicesImportModal';
 import { SalesReturnModal } from './SalesReturnModal';
 import { generateCode39Svg } from '../utils/printQueueSlip';
@@ -827,6 +828,155 @@ export function InvoicesScreen({
     return filteredInvoices.slice(start, start + pageSize);
   }, [filteredInvoices, safeCurrentPage, pageSize]);
 
+  // Multi-select state for Excel export
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+
+  // Keep only IDs that still exist in filteredInvoices
+  const activeSelectedIds = useMemo(() => {
+    const validSet = new Set(filteredInvoices.map(i => i.id));
+    return selectedInvoiceIds.filter(id => validSet.has(id));
+  }, [selectedInvoiceIds, filteredInvoices]);
+
+  const allFilteredSelected = filteredInvoices.length > 0 && activeSelectedIds.length === filteredInvoices.length;
+
+  const toggleSelectInvoice = (id: string) => {
+    setSelectedInvoiceIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedInvoiceIds([]);
+    } else {
+      setSelectedInvoiceIds(filteredInvoices.map(i => i.id));
+    }
+  };
+
+  const handleExportInvoicesExcel = () => {
+    const targetInvoices = activeSelectedIds.length > 0
+      ? filteredInvoices.filter(inv => activeSelectedIds.includes(inv.id))
+      : filteredInvoices;
+
+    if (targetInvoices.length === 0) {
+      alert('لا توجد فواتير للتصدير.');
+      return;
+    }
+
+    const headers = [
+      'رقم الفاتورة',
+      'التاريخ والوقت',
+      'الفرع',
+      'العميل',
+      'رقم الجوال',
+      'الخدمات والمنتجات والموظف',
+      'طريقة الدفع',
+      `الإجمالي الفرعي (${settings.currency})`,
+      `الخصم (${settings.currency})`,
+      `المسدد كاش باك (${settings.currency})`,
+      `الإجمالي الصافي (${settings.currency})`,
+      'الحالة',
+      'الكاشير / المنشئ',
+      'كود الوردية'
+    ];
+
+    const translateStatus = (inv: Invoice) => {
+      const invReturns = salesReturns.filter(r => r.originalInvoiceId === inv.id && r.status !== 'cancelled');
+      if (inv.status === 'refunded') return 'مرتجع كلي';
+      if (invReturns.length > 0 && inv.status !== 'cancelled') return 'مرتجع جزئي';
+      if (inv.status === 'completed') return 'مسددة';
+      if (inv.status === 'cancelled') return 'ملغاة';
+      if (inv.status === 'deferred') return 'آجلة';
+      if (inv.status === 'partially_paid') return 'مسددة جزئياً';
+      if (inv.status === 'unpaid') return 'غير مسددة';
+      return inv.status || '-';
+    };
+
+    const formatPayment = (inv: Invoice) => {
+      if (isWaselInvoice(inv)) return 'واصل (0.00)';
+      if (inv.isRemedyInvoice) return 'إصلاح (ضمان)';
+      if (Array.isArray(inv.paymentMethods) && inv.paymentMethods.length > 0) {
+        return inv.paymentMethods
+          .map(pm => {
+            const t = settings.treasuries.find(tr => tr.id === pm.treasuryId);
+            const name = t ? t.name : pm.treasuryId;
+            return `${name} (${Number(pm.amount || 0).toFixed(2)})`;
+          })
+          .join(' + ');
+      }
+      return inv.paymentMethod || '-';
+    };
+
+    let sumSubtotal = 0;
+    let sumDiscount = 0;
+    let sumCashback = 0;
+    let sumTotal = 0;
+
+    const rows: (string | number)[][] = targetInvoices.map(inv => {
+      const branchName = branches.find(b => b.id === inv.branchId)?.name || settings.salonName || '-';
+      const itemsText = (inv.items || [])
+        .map((it: any) => {
+          const empName = it.employeeName || employees.find(e => e.id === it.employeeId)?.name || '';
+          const qty = Number(it.quantity) > 1 ? ` ×${it.quantity}` : '';
+          return `${it.name || ''}${qty}${empName ? ` (${empName})` : ''}`;
+        })
+        .join(' | ') || '-';
+
+      const effSubtotal = Number(getEffectiveInvoiceSubtotal(inv) || 0);
+      const effDiscount = Number(getEffectiveInvoiceDiscount(inv) || 0);
+      const cashbackUsed = Number(inv.cashbackUsed || 0);
+      const effTotal = Number(getEffectiveInvoiceTotal(inv) || 0);
+
+      if (inv.status !== 'cancelled') {
+        sumSubtotal += effSubtotal;
+        sumDiscount += effDiscount;
+        sumCashback += cashbackUsed;
+        sumTotal += effTotal;
+      }
+
+      return [
+        inv.id,
+        formatInvoiceDateTimeDisplay(inv.date, 'ar-EG'),
+        branchName,
+        inv.clientName || 'عميل نقدي',
+        inv.clientPhone || '-',
+        itemsText,
+        formatPayment(inv),
+        Number(effSubtotal.toFixed(2)),
+        Number(effDiscount.toFixed(2)),
+        Number(cashbackUsed.toFixed(2)),
+        Number(effTotal.toFixed(2)),
+        translateStatus(inv),
+        inv.createdBy || inv.cashierName || '-',
+        inv.shiftCode || (inv as any).shift_code || '-'
+      ];
+    });
+
+    // صف الإجمالي
+    rows.push([
+      `الإجمالي (${targetInvoices.length} فاتورة)`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      Number(sumSubtotal.toFixed(2)),
+      Number(sumDiscount.toFixed(2)),
+      Number(sumCashback.toFixed(2)),
+      Number(sumTotal.toFixed(2)),
+      '',
+      '',
+      ''
+    ]);
+
+    const todayStr = new Date().toISOString().split('T')[0];
+    const fileLabel = activeSelectedIds.length > 0
+      ? `الفواتير_المحددة_${activeSelectedIds.length}_${todayStr}`
+      : `الفواتير_${todayStr}`;
+    exportToExcel(fileLabel, 'الفواتير', headers, rows);
+  };
+
   return (
     <div className="p-3 sm:p-5 lg:p-6 w-full h-full flex flex-col bg-slate-50 min-h-0 overflow-hidden">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 shrink-0">
@@ -887,6 +1037,20 @@ export function InvoicesScreen({
               <span>الفواتير الآجلة ({invoices.filter(i => (i.status === 'deferred' || i.status === 'partially_paid' || i.status === 'unpaid' || ((Number(i.remaining) > 0 || Number(i.paid || 0) < Number(i.total || 0) - 0.01) && i.status !== 'completed' && i.status !== 'cancelled' && i.status !== 'bad_debt'))).length})</span>
             </button>
           )}
+
+          <button
+            onClick={handleExportInvoicesExcel}
+            disabled={filteredInvoices.length === 0}
+            className="bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer active:scale-95"
+            title={activeSelectedIds.length > 0 ? `تنزيل الفواتير المحددة (${activeSelectedIds.length}) بتنسيق إكسل .xlsx` : `تنزيل جميع الفواتير المعروضة (${filteredInvoices.length}) بتنسيق إكسل .xlsx`}
+          >
+            <Download size={15} />
+            <span>
+              {activeSelectedIds.length > 0
+                ? `تنزيل المحدد (${activeSelectedIds.length}) إكسل`
+                : `تنزيل إكسل (${filteredInvoices.length})`}
+            </span>
+          </button>
 
           <button 
             onClick={() => setShowImportModal(true)}
@@ -1051,6 +1215,19 @@ export function InvoicesScreen({
           </div>
 
           <div className="flex items-center gap-2">
+            {activeSelectedIds.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-teal-50 border border-teal-200 text-teal-800 px-2.5 py-1 rounded-lg text-[11px] font-bold">
+                <span>تم تحديد: <strong className="font-mono">{activeSelectedIds.length}</strong> فاتورة</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedInvoiceIds([])}
+                  className="text-teal-600 hover:text-red-600 mr-1 cursor-pointer"
+                  title="إلغاء التحديد"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
             <span className="text-slate-500 text-[11px]">
               إجمالي الفواتير المعروضة: <span className="font-mono font-black text-slate-900 bg-white px-2 py-0.5 rounded-md border border-slate-200">{filteredInvoices.length}</span>
             </span>
@@ -1061,6 +1238,15 @@ export function InvoicesScreen({
           <table className="w-full text-right text-xs sm:text-sm min-w-[1100px]">
             <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200 sticky top-0 z-10 shadow-2xs">
               <tr>
+                <th className="px-3 py-3 text-center whitespace-nowrap w-10">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                    title="تحديد / إلغاء تحديد جميع الفواتير المعروضة"
+                  />
+                </th>
                 <th className="px-4 sm:px-6 py-3 whitespace-nowrap">رقم الفاتورة</th>
                 <th className="px-4 sm:px-6 py-3 whitespace-nowrap">التاريخ والوقت</th>
                 <th className="px-4 sm:px-6 py-3 whitespace-nowrap">العميل</th>
@@ -1074,8 +1260,19 @@ export function InvoicesScreen({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {paginatedInvoices.map((inv) => (
-                <tr key={inv.id} className={`transition-colors ${inv.status === 'cancelled' ? 'bg-red-50/50' : 'hover:bg-slate-50/50'}`}>
+              {paginatedInvoices.map((inv) => {
+                const isSelected = activeSelectedIds.includes(inv.id);
+                return (
+                <tr key={inv.id} className={`transition-colors ${inv.status === 'cancelled' ? 'bg-red-50/50' : isSelected ? 'bg-teal-50/60' : 'hover:bg-slate-50/50'}`}>
+                  <td className="px-3 py-2.5 sm:py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectInvoice(inv.id)}
+                      className="w-4 h-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                      title="تحديد الفاتورة للتصدير"
+                    />
+                  </td>
                   <td className="px-4 sm:px-6 py-2.5 sm:py-3 font-bold text-slate-800">
                     <div>{inv.id}</div>
                     {(inv.createdBy || inv.cashierName) && (
@@ -1383,11 +1580,12 @@ export function InvoicesScreen({
 
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               
               {filteredInvoices.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="text-center py-12 text-slate-500 font-bold">
+                  <td colSpan={11} className="text-center py-12 text-slate-500 font-bold">
                     {isCashierRestricted && !shiftData?.isOpen 
                       ? 'لا توجد وردية مفتوحة حالياً لهذا الفرع. يرجى فتح وردية جديدة للبدء في استعراض وإصدار الفواتير.' 
                       : (isCashierRestricted 
