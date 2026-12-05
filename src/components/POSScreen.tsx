@@ -2920,6 +2920,7 @@ export function POSScreen({
         setSplitAmounts(splitsObj);
       } else {
         setPaymentType('single');
+        setSplitAmounts({});
         const primaryTreasury = initialEditingInvoice.paymentMethods?.[0]?.treasuryId || initialEditingInvoice.treasuryId || initialEditingInvoice.paymentMethod || 'cash';
         setSingleTreasury(primaryTreasury);
       }

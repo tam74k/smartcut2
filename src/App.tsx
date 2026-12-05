@@ -3409,14 +3409,26 @@ export default function App() {
     const effectiveShiftCode = invoice.shiftCode || (shiftData?.isOpen ? (shiftData as any).shiftCode : undefined);
     const effectiveShiftDate = invoice.shiftDate || (shiftData?.isOpen ? shiftData.date : undefined);
 
+    const cleanInvId = String(invoiceWithBranch.id || '').replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim();
+    const invNum = invoiceWithBranch.invoiceNumber;
+
     const isOldInvoiceTransaction = (t: any) => {
       const invId = invoiceWithBranch.id;
       if (!invId) return false;
+      const rawInv = t.invoiceId || t.invoice_id;
+      const tId = typeof t.id === 'string' ? t.id : '';
+      const tDesc = typeof t.description === 'string' ? t.description : '';
       return (
-        t.invoiceId === invId ||
-        t.invoice_id === invId ||
-        (typeof t.id === 'string' && (t.id.includes(invId) || t.id.startsWith(`TRX-${invId}`))) ||
-        (typeof t.description === 'string' && t.description.includes(invId))
+        rawInv === invId ||
+        (invNum && rawInv === invNum) ||
+        (cleanInvId.length >= 4 && typeof rawInv === 'string' && rawInv.includes(cleanInvId)) ||
+        tId.includes(invId) ||
+        tId.startsWith(`TRX-${invId}`) ||
+        (invNum && tId.includes(invNum)) ||
+        (cleanInvId.length >= 4 && tId.includes(cleanInvId)) ||
+        tDesc.includes(invId) ||
+        (invNum && tDesc.includes(invNum)) ||
+        (cleanInvId.length >= 4 && tDesc.includes(cleanInvId))
       );
     };
 
@@ -3510,35 +3522,34 @@ export default function App() {
       });
     }
 
-    // 1. حذف حركات الخزينة السابقة بالكامل من قاعدة البيانات فوراً لمنع أي تكرار
-    if (oldTrxIds.length > 0) {
-      DB.deleteTransactionsByIds(oldTrxIds);
-    }
-    DB.deleteTransactionsByInvoiceId(invoiceWithBranch.id);
-
-    // 2. استبدال حركات الخزينة في الـ state المحلي دون أي تكرار
+    // 1. استبدال حركات الخزينة في الـ state المحلي فوراً دون أي تكرار (تصفير الخزينة القديمة وإضافة الخزينة الجديدة)
     setTransactions(prev => [
       ...prev.filter(t => !isOldInvoiceTransaction(t)),
       ...newTrxs
     ]);
 
-    // 3. Complete and mark booking as paid if came from booking
+    // 2. Complete and mark booking as paid if came from booking
     if (bookingId) {
       setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'completed', isPaid: true, invoiceId: invoice.id } : b));
       DB.patch('bookings', bookingId, { status: 'completed', is_paid: true, invoice_id: invoice.id });
     }
 
-    // 4. حفظ فوري في Supabase لضمان بقاء وتوثيق البيانات
+    // 3. حفظ تسلسلي صارم في Supabase: حذف الحركات القديمة أولاً بالكامل ثم حفظ الفاتورة والحركات الجديدة لمنع أي تداخل أو ازدواجية
     (async () => {
       try {
         if (oldTrxIds.length > 0) {
           await DB.deleteTransactionsByIds(oldTrxIds);
         }
-        await DB.deleteTransactionsByInvoiceId(invoiceWithBranch.id);
-        await Promise.all([
-          DB.saveInvoice(invoiceWithBranch, settings.salonId),
-          newTrxs.length > 0 ? DB.saveTransactions(newTrxs, settings.salonId) : Promise.resolve(true)
-        ]);
+        await DB.deleteTransactionsByInvoiceId(
+          invoiceWithBranch.id,
+          invoiceWithBranch.invoiceNumber,
+          settings.salonId,
+          { markAsDeleted: false }
+        );
+        await DB.saveInvoice(invoiceWithBranch, settings.salonId);
+        if (newTrxs.length > 0) {
+          await DB.saveTransactions(newTrxs, settings.salonId);
+        }
       } catch (err) {
         console.error('DB checkout persistence error:', err);
       }

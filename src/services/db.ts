@@ -3967,17 +3967,32 @@ export const DB = {
     }
   },
 
-  async deleteTransactionsByInvoiceId(invoiceId: string, invoiceNumber?: string, salonId?: string) {
+  async deleteTransactionsByInvoiceId(
+    invoiceId: string,
+    invoiceNumber?: string,
+    salonId?: string,
+    options?: { markAsDeleted?: boolean }
+  ) {
     if (!invoiceId) return false;
     const client = sb();
+    const markAsDeleted = options?.markAsDeleted !== false;
     const cleanId = invoiceId.replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim();
     const cleanNum = invoiceNumber ? invoiceNumber.replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim() : '';
 
-    // Register in deleted IDs
-    this.deletedInvoiceIds.add(invoiceId);
-    if (cleanId) this.deletedInvoiceIds.add(cleanId);
-    if (invoiceNumber) this.deletedInvoiceIds.add(invoiceNumber);
-    if (cleanNum) this.deletedInvoiceIds.add(cleanNum);
+    // Register in deleted IDs ONLY when actually deleting/cancelling an invoice (NOT when editing!)
+    if (markAsDeleted) {
+      this.deletedInvoiceIds.add(invoiceId);
+      if (cleanId) this.deletedInvoiceIds.add(cleanId);
+      if (invoiceNumber) this.deletedInvoiceIds.add(invoiceNumber);
+      if (cleanNum) this.deletedInvoiceIds.add(cleanNum);
+    } else {
+      this.deletedInvoiceIds.delete(invoiceId);
+      if (cleanId) this.deletedInvoiceIds.delete(cleanId);
+      if (invoiceNumber) this.deletedInvoiceIds.delete(invoiceNumber);
+      if (cleanNum) this.deletedInvoiceIds.delete(cleanNum);
+    }
+
+    const removedIds: string[] = [];
 
     // 1. Immediately clean up local cache of transactions in localStorage
     try {
@@ -3989,9 +4004,14 @@ export const DB = {
             const rawInv = t.invoiceId || t.invoice_id;
             const tDesc = t.description || '';
             const tId = t.id || '';
-            if (rawInv && (rawInv === invoiceId || rawInv === invoiceNumber || (cleanId && rawInv.includes(cleanId)))) return false;
-            if (tId.includes(invoiceId) || (invoiceNumber && tId.includes(invoiceNumber)) || (cleanId && tId.includes(cleanId))) return false;
-            if (tDesc.includes(invoiceId) || (invoiceNumber && tDesc.includes(invoiceNumber)) || (cleanId && tDesc.includes(cleanId))) return false;
+            const matches =
+              (rawInv && (rawInv === invoiceId || rawInv === invoiceNumber || (cleanId && rawInv.includes(cleanId)))) ||
+              (tId.includes(invoiceId) || (invoiceNumber && tId.includes(invoiceNumber)) || (cleanId && cleanId.length >= 4 && tId.includes(cleanId))) ||
+              (tDesc.includes(invoiceId) || (invoiceNumber && tDesc.includes(invoiceNumber)) || (cleanId && cleanId.length >= 4 && tDesc.includes(cleanId)));
+            if (matches) {
+              if (t.id) removedIds.push(t.id);
+              return false;
+            }
             return true;
           });
           localStorage.setItem('smartcut_transactions', JSON.stringify(next));
@@ -4002,32 +4022,48 @@ export const DB = {
     if (!client) return true;
 
     try {
+      const validSalonId = salonId ? toSalonUUID(salonId) : null;
+      const applySalon = (q: any) => (validSalonId ? q.eq('salon_id', validSalonId) : q);
+
       // Direct delete by invoice_id
-      await client.from('transactions').delete().eq('invoice_id', invoiceId);
+      await applySalon(client.from('transactions').delete().eq('invoice_id', invoiceId));
       if (invoiceNumber && invoiceNumber !== invoiceId) {
-        await client.from('transactions').delete().eq('invoice_id', invoiceNumber);
+        await applySalon(client.from('transactions').delete().eq('invoice_id', invoiceNumber));
       }
       if (cleanId && cleanId !== invoiceId) {
-        await client.from('transactions').delete().eq('invoice_id', cleanId);
+        await applySalon(client.from('transactions').delete().eq('invoice_id', cleanId));
       }
 
       // Delete by description
-      await client.from('transactions').delete().ilike('description', `%${invoiceId}%`);
+      await applySalon(client.from('transactions').delete().ilike('description', `%${invoiceId}%`));
       if (invoiceNumber && invoiceNumber !== invoiceId) {
-        await client.from('transactions').delete().ilike('description', `%${invoiceNumber}%`);
+        await applySalon(client.from('transactions').delete().ilike('description', `%${invoiceNumber}%`));
       }
       if (cleanId && cleanId.length >= 4) {
-        await client.from('transactions').delete().ilike('description', `%${cleanId}%`);
+        await applySalon(client.from('transactions').delete().ilike('description', `%${cleanId}%`));
       }
 
       // Delete by id
-      await client.from('transactions').delete().ilike('id', `%${invoiceId}%`);
+      await applySalon(client.from('transactions').delete().ilike('id', `%${invoiceId}%`));
       if (invoiceNumber && invoiceNumber !== invoiceId) {
-        await client.from('transactions').delete().ilike('id', `%${invoiceNumber}%`);
+        await applySalon(client.from('transactions').delete().ilike('id', `%${invoiceNumber}%`));
       }
       if (cleanId && cleanId.length >= 4) {
-        await client.from('transactions').delete().ilike('id', `%${cleanId}%`);
+        await applySalon(client.from('transactions').delete().ilike('id', `%${cleanId}%`));
       }
+
+      // بث إشعار فوري لحذف حركات الفاتورة القديمة من كافة الشاشات والتبويبات المفتوحة
+      try {
+        if (typeof window !== 'undefined') {
+          const detail = { invoiceId, cleanId, removedIds };
+          window.dispatchEvent(new CustomEvent('smartcut:invoice_transactions_deleted', { detail }));
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('smartcut_transactions_bus');
+            bc.postMessage({ type: 'INVOICE_TRANSACTIONS_DELETED', ...detail });
+            bc.close();
+          }
+        }
+      } catch (bcErr) {}
 
       return true;
     } catch (e) {

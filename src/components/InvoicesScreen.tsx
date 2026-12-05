@@ -670,17 +670,21 @@ export function InvoicesScreen({
     }
 
     if (remainingToPay > 0) {
-      // Create transaction
+      // Create transaction linked to invoice
       const newTrx: Transaction = {
-        id: 'TRX-' + Math.random().toString(36).substr(2,9),
+        id: `TRX-${invoice.id}-0`,
         date: getNowLocalDateTimeStr(shiftData?.isOpen ? shiftData.date : undefined),
+        shiftDate: shiftData?.isOpen ? shiftData.date : undefined,
+        shiftId: shiftData?.isOpen ? ((shiftData as any).shiftId || (shiftData as any).id) : undefined,
+        shiftCode: shiftData?.isOpen ? ((shiftData as any).shiftCode || (shiftData as any).shift_code) : undefined,
+        invoiceId: invoice.id,
         type: 'in',
         amount: remainingToPay,
         category: 'sales',
         description: `مبيعات - فاتورة ${invoice.id}`,
         treasury: payTreasury
-      };
-      setTransactions([...transactions, newTrx]);
+      } as any;
+      setTransactions([...transactions.filter(t => (t as any).invoiceId !== invoice.id && !t.id.includes(invoice.id)), newTrx]);
       paymentMethods.push({ amount: remainingToPay, treasuryId: payTreasury });
     }
     

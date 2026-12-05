@@ -533,6 +533,22 @@ export function TreasuryScreen({
           if (matchedInv && (matchedInv.status === 'cancelled' || (matchedInv as any).is_cancelled)) {
             return;
           }
+          // استبعاد أي حركة مبيعات قديمة متبقية من خزينة خاطئة بعد تعديل طريقة الدفع في الفاتورة
+          if (matchedInv && matchedInv.status !== 'deferred') {
+            const invMethods = (matchedInv.paymentMethods && matchedInv.paymentMethods.length > 0)
+              ? matchedInv.paymentMethods.filter((pm: any) => pm.treasuryId && pm.treasuryId !== 'cashback' && pm.treasuryId !== 'remedy_free' && Number(pm.amount) > 0)
+              : (matchedInv.treasuryId || matchedInv.paymentMethod ? [{ treasuryId: matchedInv.treasuryId || matchedInv.paymentMethod, amount: Number(matchedInv.paid ?? matchedInv.total) || 0 }] : []);
+            if (invMethods.length > 0) {
+              const trxTreasuryId = getTransactionTargetTreasuryId(t, settings.treasuries);
+              const belongsToCurrentPayment = invMethods.some((pm: any) => {
+                const pmTreasuryId = getTransactionTargetTreasuryId({ treasury: pm.treasuryId }, settings.treasuries);
+                return pmTreasuryId === trxTreasuryId;
+              });
+              if (!belongsToCurrentPayment) {
+                return;
+              }
+            }
+          }
         }
       }
 
