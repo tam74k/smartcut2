@@ -5562,17 +5562,13 @@ export const DB = {
     const validSalonId = toSalonUUID(salonId);
     console.log('[Fast Startup] تحميل البيانات الأساسية للصالون:', validSalonId);
     
-    // Fetch ONLY essential catalog needed for POS & basic operations concurrently
-    const [categories, services, employees, clients, products, suppliers, purchaseInvoices, supplierPayments] = await Promise.all([
+    // Fetch ONLY core catalog needed for instant POS & startup concurrently (suppliers/purchases load lazily)
+    const [categories, services, employees, clients, products] = await Promise.all([
       DB.fetchAll<any>('categories', undefined, validSalonId),
       DB.fetchAll<any>('services', undefined, validSalonId),
       DB.fetchAll<any>('employees', undefined, validSalonId),
-      // Recent clients for instant POS lookup
       DB.fetchAll<any>('clients', undefined, validSalonId),
       DB.fetchAll<any>('products', undefined, validSalonId),
-      DB.fetchAll<any>('suppliers', undefined, validSalonId),
-      DB.fetchAll<any>('purchase_invoices', undefined, validSalonId),
-      DB.fetchAll<any>('supplier_payments', undefined, validSalonId),
     ]);
 
     return {
@@ -5580,10 +5576,7 @@ export const DB = {
       services,
       employees,
       clients,
-      products,
-      suppliers,
-      purchaseInvoices,
-      supplierPayments
+      products
     };
   },
 

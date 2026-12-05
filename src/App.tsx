@@ -767,6 +767,9 @@ export default function App() {
 
     const initializeApp = async () => {
       try {
+        // فحص اتصال Supabase السحابي فوراً بالتوازي عند بدء التشغيل دون انتظار تحميل الجداول
+        SupabaseService.testConnection().then(res => setIsCloudConnected(res.success)).catch(() => {});
+
         const user = AuthService.getCurrentUser();
         if (user) {
           setCurrentUser(user);
@@ -787,51 +790,91 @@ export default function App() {
           }
         }
 
-        // Fetch Salons list once
-        const cloudSalons = await DB.fetchSalons();
-        if (cloudSalons && cloudSalons.length > 0) {
-          setAllSalons(cloudSalons);
-          SubscriptionService.saveSalons(cloudSalons);
-        }
-
-        const salons = (cloudSalons && cloudSalons.length > 0) ? cloudSalons : SubscriptionService.getSalons();
         const userSalonId = user?.salonId || (user as any)?.salon_id;
         const savedActiveId = localStorage.getItem('smartcut_active_salon_id');
+        const knownSalonId = userSalonId || savedActiveId || '';
 
         let activeSalon: any = null;
-        if (userSalonId) {
-          activeSalon = salons.find(s => s.id === userSalonId || s.code === (user as any)?.salonCode) || null;
-          if (!activeSalon) {
-            try {
-              const single = await DB.fetchSalonById(userSalonId);
-              if (single) {
-                activeSalon = single;
-                setAllSalons(prev => [...prev.filter(s => s.id !== single.id), single]);
-              }
-            } catch {}
-          }
-          if (!activeSalon) {
-            activeSalon = { id: userSalonId, name: (user as any)?.salonName || 'الصالون', code: (user as any)?.salonCode || 'SC-01' };
-          }
-        } else if (savedActiveId) {
-          activeSalon = salons.find(s => s.id === savedActiveId) || null;
-        }
+        let dbSettings: any = null;
+        let dbBranches: any = null;
+        let essentialData: any = null;
 
-        // Strictly fall back to first salon ONLY if there is no authenticated user
-        if (!activeSalon && !user && salons.length > 0) {
-          activeSalon = salons[0];
+        if (knownSalonId && user?.role !== 'programmer') {
+          // مسار البدء السريع: جلب الصالون النشط فقط + الإعدادات + الفروع + البيانات الأساسية + المعاملات والفواتير بالتوازي التام دون تحميل كل صالونات المنصة!
+          try { localStorage.setItem('smartcut_active_salon_id', knownSalonId); } catch (e) {}
+
+          // إطلاق المعاملات والفواتير والوردية النشطة مبكراً بالتوازي بدون انتظار
+          const preloadedTrxsPromise = DB.fetchTransactions(knownSalonId).catch(() => []);
+          const preloadedInvsPromise = DB.fetchInvoices(knownSalonId).catch(() => []);
+          const preloadedShiftPromise = user?.branchId ? DB.getActiveWorkShift(knownSalonId, user.branchId).catch(() => null) : null;
+
+          const [fetchedSalon, fetchedSettings, fetchedBranches, fetchedEssential] = await Promise.all([
+            DB.fetchSalonById(knownSalonId).catch(() => null),
+            DB.fetchSettings(knownSalonId).catch(() => null),
+            DB.fetchBranches(knownSalonId).catch(() => []),
+            DB.loadEssentialData(knownSalonId).catch(() => null)
+          ]);
+
+          activeSalon = fetchedSalon || SubscriptionService.getSalons().find(s => s.id === knownSalonId) || {
+            id: knownSalonId,
+            name: (user as any)?.salonName || fetchedSettings?.salonName || 'الصالون',
+            code: (user as any)?.salonCode || fetchedSettings?.salonCode || 'SC-01'
+          };
+          if (fetchedSalon) {
+            setAllSalons(prev => [...prev.filter(s => s.id !== fetchedSalon.id), fetchedSalon]);
+          }
+          dbSettings = fetchedSettings;
+          dbBranches = fetchedBranches;
+          essentialData = fetchedEssential;
+          setIsCloudConnected(true);
+
+          // تطبيق المعاملات والفواتير التي بدأت بالتوازي فور وصولها
+          preloadedTrxsPromise.then(dbTrxs => {
+            setTransactions(dbTrxs && dbTrxs.length > 0 ? dbTrxs.map(dbTransactionToApp) : []);
+          });
+          preloadedInvsPromise.then(dbInvs => {
+            if (dbInvs && dbInvs.length > 0) {
+              setInvoices(dbInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id)));
+            }
+          });
+          if (preloadedShiftPromise && user?.branchId) {
+            preloadedShiftPromise.then(activeShift => {
+              if (activeShift) applyActiveWorkShift(activeShift, user.branchId!);
+            });
+          }
+        } else {
+          // للمبرمج أو عند عدم وجود صالون محفوظ مسبقاً: جلب قائمة الصالونات
+          const cloudSalons = await DB.fetchSalons();
+          if (cloudSalons && cloudSalons.length > 0) {
+            setAllSalons(cloudSalons);
+            SubscriptionService.saveSalons(cloudSalons);
+            setIsCloudConnected(true);
+          }
+
+          const salons = (cloudSalons && cloudSalons.length > 0) ? cloudSalons : SubscriptionService.getSalons();
+          if (userSalonId) {
+            activeSalon = salons.find(s => s.id === userSalonId || s.code === (user as any)?.salonCode) || null;
+          } else if (savedActiveId) {
+            activeSalon = salons.find(s => s.id === savedActiveId) || null;
+          }
+          if (!activeSalon && !user && salons.length > 0) {
+            activeSalon = salons[0];
+          }
+
+          if (activeSalon) {
+            const sId = activeSalon.id;
+            try { localStorage.setItem('smartcut_active_salon_id', sId); } catch (e) {}
+            [dbSettings, dbBranches, essentialData] = await Promise.all([
+              DB.fetchSettings(sId),
+              DB.fetchBranches(sId),
+              DB.loadEssentialData(sId)
+            ]);
+          }
         }
 
         if (activeSalon) {
           const sId = activeSalon.id;
           try { localStorage.setItem('smartcut_active_salon_id', sId); } catch (e) {}
-
-          // Load settings, branches, and essential POS data in parallel
-          const [dbSettings, dbBranches, essentialData] = await Promise.all([
-            DB.fetchSettings(sId),
-            DB.fetchBranches(sId),
-            DB.loadEssentialData(sId)
-          ]);
 
           if (dbSettings) {
             setSettings(prev => {
@@ -920,20 +963,24 @@ export default function App() {
           loadedSectionsRef.current.add('services');
           loadedSectionsRef.current.add('products');
 
-          // Pre-load transactions and invoices to guarantee accurate treasuries and shift closing
-          DB.fetchTransactions(sId).then(dbTrxs => {
-            if (dbTrxs && dbTrxs.length > 0) {
-              setTransactions(dbTrxs.map(dbTransactionToApp));
-            } else {
-              setTransactions([]);
-            }
-          }).catch(() => { setTransactions([]); });
+          const usedFastPath = Boolean(knownSalonId && user?.role !== 'programmer');
 
-          DB.fetchInvoices(sId).then(dbInvs => {
-            if (dbInvs && dbInvs.length > 0) {
-              setInvoices(dbInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id)));
-            }
-          }).catch(() => {});
+          // Pre-load transactions and invoices ONLY if fast-path did not already kick them off
+          if (!usedFastPath) {
+            DB.fetchTransactions(sId).then(dbTrxs => {
+              if (dbTrxs && dbTrxs.length > 0) {
+                setTransactions(dbTrxs.map(dbTransactionToApp));
+              } else {
+                setTransactions([]);
+              }
+            }).catch(() => { setTransactions([]); });
+
+            DB.fetchInvoices(sId).then(dbInvs => {
+              if (dbInvs && dbInvs.length > 0) {
+                setInvoices(dbInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id)));
+              }
+            }).catch(() => {});
+          }
 
           DB.fetchSalesReturns(sId).then(returns => {
             if (returns && returns.length > 0) {
@@ -970,14 +1017,13 @@ export default function App() {
             }).catch(() => {});
           }
 
-          // Check active shift
-          DB.getActiveWorkShift(sId, branchIdToUse).then(activeShift => {
-            applyActiveWorkShift(activeShift, branchIdToUse);
-          }).catch(() => {});
+          // Check active shift (only if not already preloaded for user's branch)
+          if (!(usedFastPath && user?.branchId && user.branchId === branchIdToUse)) {
+            DB.getActiveWorkShift(sId, branchIdToUse).then(activeShift => {
+              applyActiveWorkShift(activeShift, branchIdToUse);
+            }).catch(() => {});
+          }
         }
-
-        // Test Cloud Connection
-        SupabaseService.testConnection().then(res => setIsCloudConnected(res.success));
       } catch (err) {
         console.error('Error during initial startup:', err);
       }
