@@ -1398,44 +1398,24 @@ export default function App() {
         setTransactions(prev => [...list.map(dbTransactionToApp), ...(prev || []).filter(x => !newIds.has(x.id))]);
       }
     };
+    const handleWindowInvoiceTrxDeleted = (e: any) => {
+      const { invoiceId, cleanId, removedIds } = e?.detail || {};
+      const removedSet = new Set(Array.isArray(removedIds) ? removedIds : []);
+      setTransactions(prev => (prev || []).filter(t => {
+        if (removedSet.has(t.id)) return false;
+        const rawInv = (t as any).invoiceId || (t as any).invoice_id;
+        if (invoiceId && (rawInv === invoiceId || t.id?.includes(invoiceId) || t.description?.includes(invoiceId))) return false;
+        if (cleanId && cleanId.length >= 4 && ((typeof rawInv === 'string' && rawInv.includes(cleanId)) || t.id?.includes(cleanId) || t.description?.includes(cleanId))) return false;
+        return true;
+      }));
+    };
     window.addEventListener('smartcut:transaction_saved', handleWindowTrx);
     window.addEventListener('smartcut:transactions_saved_batch', handleWindowBatch);
+    window.addEventListener('smartcut:invoice_transactions_deleted', handleWindowInvoiceTrxDeleted);
 
-    // اشتراك لحظي فوري عبر قنوات Supabase Realtime للحركات المالية والفواتير
-    try {
-      const sbClient = SupabaseService.getClient();
-      if (sbClient) {
-        supabaseChannel = sbClient.channel(`app_realtime_${sId}`)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, (payload) => {
-            if (payload.eventType === 'DELETE') {
-              const delId = payload.old?.id;
-              if (delId) setTransactions(prev => prev.filter(t => t.id !== delId));
-            } else if (payload.new) {
-              const newTrx = dbTransactionToApp(payload.new);
-              if (!newTrx.salonId || newTrx.salonId === sId) {
-                setTransactions(prev => [newTrx, ...(prev || []).filter(t => t.id !== newTrx.id)]);
-              }
-            }
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, (payload) => {
-            if (payload.eventType === 'DELETE') {
-              const delId = payload.old?.id;
-              if (delId) {
-                deletedInvoiceIdsRef.current.add(delId);
-                setInvoices(prev => prev.filter(i => i.id !== delId));
-              }
-            } else if (payload.new) {
-              const newInv = dbInvoiceToApp(payload.new);
-              if (!newInv.salonId || newInv.salonId === sId) {
-                setInvoices(prev => [newInv, ...(prev || []).filter(i => i.id !== newInv.id)]);
-              }
-            }
-          })
-          .subscribe();
-      }
-    } catch (sbErr) {
-      console.warn('[Supabase Realtime Channel error]:', sbErr);
-    }
+    // تم تعطيل اتصال Supabase Realtime WebSocket لأن خدمة realtime على السيرفر تعيد 503،
+    // وتتم المزامنة اللحظية عبر BroadcastChannel + CustomEvent + REST API بدون أخطاء WebSocket.
+    void supabaseChannel;
 
     return () => {
       unsubServices();
@@ -1460,6 +1440,7 @@ export default function App() {
       }
       window.removeEventListener('smartcut:transaction_saved', handleWindowTrx);
       window.removeEventListener('smartcut:transactions_saved_batch', handleWindowBatch);
+      window.removeEventListener('smartcut:invoice_transactions_deleted', handleWindowInvoiceTrxDeleted);
       if (supabaseChannel) {
         try { SupabaseService.getClient()?.removeChannel(supabaseChannel); } catch {}
       }
