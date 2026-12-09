@@ -863,6 +863,11 @@ export function ServicesScreen({
                             إحالة: {service.referralCommissionType === 'fixed' ? `${service.referralCommissionAmount} ${settings.currency}` : `${service.referralCommissionAmount}%`}
                           </div>
                         ) : null}
+                        {Number(service.estimatedCostValue || 0) > 0 ? (
+                          <div className="text-[10px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 mt-1 font-bold inline-block">
+                            تكلفة تقديرية: {service.estimatedCostType === 'percentage' ? `${service.estimatedCostValue}%` : `${service.estimatedCostValue} ${settings.currency}`}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-4 py-4 text-center">
                         <button
@@ -1198,6 +1203,66 @@ export function ServicesScreen({
                     placeholder="مثال: 20"
                   />
                 </div>
+              </div>
+
+              {/* التكلفة التقديرية للخدمة (مبلغ ثابت أو نسبة مئوية) لحساب صافي الربح */}
+              <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-xl space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-emerald-950">
+                    التكلفة التقديرية للخدمة (لحساب صافي الربح):
+                  </span>
+                  <div className="flex items-center bg-white border border-emerald-200 rounded-lg p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setServiceFormData({ ...serviceFormData, estimatedCostType: 'fixed' })}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        (serviceFormData.estimatedCostType || 'fixed') === 'fixed'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      مبلغ ({settings.currency})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setServiceFormData({ ...serviceFormData, estimatedCostType: 'percentage' })}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        serviceFormData.estimatedCostType === 'percentage'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      نسبة مئوية (%)
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={serviceFormData.estimatedCostValue ?? ''}
+                    onChange={e => setServiceFormData({
+                      ...serviceFormData,
+                      estimatedCostType: serviceFormData.estimatedCostType || 'fixed',
+                      estimatedCostValue: e.target.value ? Number(e.target.value) : 0
+                    })}
+                    className="w-full bg-white border border-emerald-200 rounded-lg px-3 py-2 text-xs font-bold outline-none focus:border-emerald-600"
+                    placeholder={serviceFormData.estimatedCostType === 'percentage' ? 'مثال: 20 (أي 20% من سعر الخدمة)' : `مثال: 50 ${settings.currency}`}
+                  />
+                </div>
+                {Number(serviceFormData.estimatedCostValue || 0) > 0 && Number(serviceFormData.price || 0) > 0 && (() => {
+                  const p = Number(serviceFormData.price || 0);
+                  const val = Number(serviceFormData.estimatedCostValue || 0);
+                  const estCost = serviceFormData.estimatedCostType === 'percentage' ? (p * val) / 100 : val;
+                  const estNet = p - estCost;
+                  return (
+                    <div className="text-[11px] font-bold text-emerald-900 bg-white/80 rounded-lg px-2.5 py-1.5 border border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
+                      <span>التكلفة التقديرية: <strong className="font-mono text-rose-600">{estCost.toFixed(2)} {settings.currency}</strong></span>
+                      <span>صافي الربح التقديري للخدمة: <strong className="font-mono text-emerald-700">{estNet.toFixed(2)} {settings.currency}</strong></span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Commissionable Base Amount (المبلغ الخاضع للعمولة) */}

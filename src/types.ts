@@ -344,6 +344,8 @@ export interface ServiceItem {
   foreignerPrice?: number; // سعر الخدمة للأجنبي في حال تفعيل التسعير المزدوج
   discountPrice?: number;
   commissionableAmount?: number; // المبلغ الخاضع للعمولة (لحساب عمولة الفني على جزء من السعر فقط واستبعاد تكلفة الخامات)
+  estimatedCostType?: 'fixed' | 'percentage'; // نوع التكلفة التقديرية للخدمة (مبلغ ثابت أو نسبة مئوية)
+  estimatedCostValue?: number; // قيمة التكلفة التقديرية للخدمة (لحساب صافي ربح الخدمة)
   isTargetExempt?: boolean; // هل الخدمة معفاة من التارجت وتصرف عمولتها فورياً للموظف دون احتسابها في التارجت؟
   employeeCommissionPercentage?: number;
   employeeCommissionAmount?: number;

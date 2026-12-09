@@ -788,7 +788,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                   <div className="flex items-baseline gap-1">
                     <span className="text-4xl font-black text-slate-900 font-mono">
                       {currency === 'EGP'
-                        ? billingPeriod === 'monthly' ? '350' : '3,500'
+                        ? billingPeriod === 'monthly' ? '350' : '3,000'
                         : billingPeriod === 'monthly' ? '13' : '130'}
                     </span>
                     <span className="text-xs font-bold text-slate-500">
@@ -796,7 +796,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                     </span>
                   </div>
                   {billingPeriod === 'annual' && (
-                    <p className="text-[11px] text-emerald-600 font-bold mt-1">توفير شهرين مجاناً عند السداد السنوي</p>
+                    <p className="text-[11px] text-emerald-600 font-bold mt-1">وفر 1,200 ج.م (أكثر من 3 شهور مجاناً) عند الاشتراك السنوي</p>
                   )}
                 </div>
 
@@ -866,7 +866,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                   <div className="flex items-baseline gap-1">
                     <span className="text-4xl font-black text-emerald-600 font-mono">
                       {currency === 'EGP'
-                        ? billingPeriod === 'monthly' ? '450' : '4,500'
+                        ? billingPeriod === 'monthly' ? '450' : '3,850'
                         : billingPeriod === 'monthly' ? '17' : '160'}
                     </span>
                     <span className="text-xs font-bold text-slate-500">
@@ -874,7 +874,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                     </span>
                   </div>
                   {billingPeriod === 'annual' && (
-                    <p className="text-[11px] text-emerald-600 font-bold mt-1">وفر شهرين مجاناً عند الاشتراك السنوي</p>
+                    <p className="text-[11px] text-emerald-600 font-bold mt-1">وفر 1,550 ج.م (أفضل قيمة سنوية) عند الاشتراك السنوي</p>
                   )}
                 </div>
 
@@ -938,7 +938,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                   <div className="flex items-baseline gap-1">
                     <span className="text-4xl font-black text-slate-900 font-mono">
                       {currency === 'EGP'
-                        ? billingPeriod === 'monthly' ? '550' : '5,500'
+                        ? billingPeriod === 'monthly' ? '550' : '4,700'
                         : billingPeriod === 'monthly' ? '27' : '264'}
                     </span>
                     <span className="text-xs font-bold text-slate-500">
@@ -946,7 +946,7 @@ export function LandingPage({ onLoginClick, onStartTrialClick, settings }: Landi
                     </span>
                   </div>
                   {billingPeriod === 'annual' && (
-                    <p className="text-[11px] text-emerald-600 font-bold mt-1">توفير شهرين مجاناً عند السداد السنوي</p>
+                    <p className="text-[11px] text-emerald-600 font-bold mt-1">وفر 1,900 ج.م عند السداد السنوي</p>
                   )}
                 </div>
 

@@ -2577,6 +2577,50 @@ export function ReportsScreen({
         t.treasury
       ]);
       exportToExcel(filename, 'تقرير المصروفات', headers, rows);
+    } else if (activeReportType === 'service_profitability') {
+      const periodInvs = invoices.filter((i: Invoice) => {
+        if (i.status === 'cancelled' || i.status === 'refunded') return false;
+        const iDateStr = safeSplitDate(i.date);
+        return iDateStr >= activeFrom && iDateStr <= activeTo;
+      });
+      const map: Record<string, { name: string; count: number; totalIncome: number; totalCost: number }> = {};
+      periodInvs.forEach((inv: Invoice) => {
+        const isZeroRev = Boolean(inv.isRemedyInvoice || isWaselInvoice(inv));
+        const items = inv.items || [];
+        const itemsGross = items.reduce((s: number, it: any) => s + (Number(it.price || 0) * (Number(it.quantity) || 1)), 0);
+        const invNet = Number(inv.total ?? 0);
+        const ratio = (!isZeroRev && itemsGross > 0 && invNet >= 0 && invNet < itemsGross) ? (invNet / itemsGross) : (isZeroRev ? 0 : 1);
+        items.forEach((it: any) => {
+          if (it.type === 'product') return;
+          const matchedSrv = services.find((s: any) => s.id === it.itemId || s.id === it.id || s.name === it.serviceName);
+          const key = matchedSrv?.id || it.itemId || it.serviceName || 'unknown';
+          const name = matchedSrv?.name || it.serviceName || 'خدمة غير محددة';
+          const qty = Number(it.quantity) || 1;
+          const netInc = Number(it.price || 0) * qty * ratio;
+          const costType = matchedSrv?.estimatedCostType || 'fixed';
+          const costVal = Number(matchedSrv?.estimatedCostValue || 0);
+          const cost = costType === 'percentage' ? (netInc * costVal) / 100 : (costVal * qty);
+          if (!map[key]) map[key] = { name, count: 0, totalIncome: 0, totalCost: 0 };
+          map[key].count += qty;
+          map[key].totalIncome += netInc;
+          map[key].totalCost += cost;
+        });
+      });
+      const list = Object.values(map).sort((a, b) => (b.totalIncome - b.totalCost) - (a.totalIncome - a.totalCost));
+      const sumCount = list.reduce((s, r) => s + r.count, 0);
+      const sumIncome = list.reduce((s, r) => s + r.totalIncome, 0);
+      const sumCost = list.reduce((s, r) => s + r.totalCost, 0);
+      const sumNet = sumIncome - sumCost;
+      const headers = ['الخدمة', 'عدد المرات', `إجمالي الدخل بعد الخصومات (${settings.currency})`, `إجمالي التكلفة (${settings.currency})`, `الصافي (${settings.currency})`];
+      const rows: (string | number)[][] = list.map(r => [
+        r.name,
+        r.count,
+        Number(r.totalIncome.toFixed(2)),
+        Number(r.totalCost.toFixed(2)),
+        Number((r.totalIncome - r.totalCost).toFixed(2))
+      ]);
+      rows.push(['الإجمالي الكلي', sumCount, Number(sumIncome.toFixed(2)), Number(sumCost.toFixed(2)), Number(sumNet.toFixed(2))]);
+      exportToExcel(filename, 'أرباح وتكلفة الخدمات', headers, rows);
     } else if (activeReportType === 'initial_cash') {
       const headers = ['رقم السند', 'التاريخ والوقت', 'تاريخ الوردية', 'المستخدم / الكاشير', 'الخزينة', 'مبلغ العهدة', 'البيان'];
       const filtered = transactions.filter(t => {
@@ -2871,6 +2915,7 @@ export function ReportsScreen({
               <option value="commission_payouts">حركة صرف العمولات (سندات الصرف والخزن)</option>
               <option value="advances">تقرير سلف الموظفين وتفاصيلها</option>
               <option value="services_report">تقرير الخدمات</option>
+              <option value="service_profitability">تقرير أرباح وتكلفة الخدمات (الدخل بعد الخصم - التكلفة - الصافي)</option>
               <option value="expenses">تقرير المصروفات</option>
               <option value="initial_cash">تقرير العهد الافتتاحية</option>
               <option value="tips">تقرير البقشيش والإكراميات</option>
@@ -4942,6 +4987,227 @@ function ReportTable({
   }
 
   
+  if (reportType === 'service_profitability') {
+    const filteredInvoices = invoices.filter((i: Invoice) => {
+      if (i.status === 'cancelled' || i.status === 'refunded') return false;
+      const iDateStr = safeSplitDate(i.date);
+      return iDateStr >= activeFrom && iDateStr <= activeTo;
+    });
+
+    const dateLabel = start.toISOString().split('T')[0] === end.toISOString().split('T')[0]
+      ? start.toISOString().split('T')[0]
+      : `${start.toISOString().split('T')[0]} إلى ${end.toISOString().split('T')[0]}`;
+
+    const serviceMap: Record<string, {
+      id: string;
+      name: string;
+      count: number;
+      totalIncome: number;
+      totalCost: number;
+      costLabel: string;
+    }> = {};
+
+    filteredInvoices.forEach((inv: Invoice) => {
+      const isZeroRev = Boolean(inv.isRemedyInvoice || isWaselInvoice(inv));
+      const invItems = inv.items || [];
+      const itemsGrossSum = invItems.reduce((s: number, it: any) => s + (Number(it.price || 0) * (Number(it.quantity) || 1)), 0);
+      const invNetTotal = Number(inv.total ?? 0);
+      const discountRatio = (!isZeroRev && itemsGrossSum > 0 && invNetTotal >= 0 && invNetTotal < itemsGrossSum)
+        ? (invNetTotal / itemsGrossSum)
+        : (isZeroRev ? 0 : 1);
+
+      invItems.forEach((it: any) => {
+        if (it.type === 'product') return;
+        const matchedSrv = (services || []).find((s: any) =>
+          (it.itemId && s.id === it.itemId) ||
+          (it.id && s.id === it.id) ||
+          (it.serviceName && s.name === it.serviceName)
+        );
+        const key = matchedSrv?.id || it.itemId || it.serviceName || 'unknown';
+        const name = matchedSrv?.name || it.serviceName || 'خدمة غير محددة';
+        const qty = Number(it.quantity) || 1;
+        const rawLineRevenue = Number(it.price || 0) * qty;
+        const netIncomeAfterDiscounts = rawLineRevenue * discountRatio;
+
+        const costType = matchedSrv?.estimatedCostType || 'fixed';
+        const costVal = Number(matchedSrv?.estimatedCostValue || 0);
+        const lineCost = costType === 'percentage'
+          ? (netIncomeAfterDiscounts * costVal) / 100
+          : (costVal * qty);
+        const costLabel = costVal > 0
+          ? (costType === 'percentage' ? `${costVal}%` : `${costVal} ${settings.currency}`)
+          : 'غير محددة';
+
+        if (!serviceMap[key]) {
+          serviceMap[key] = { id: key, name, count: 0, totalIncome: 0, totalCost: 0, costLabel };
+        }
+        serviceMap[key].count += qty;
+        serviceMap[key].totalIncome += netIncomeAfterDiscounts;
+        serviceMap[key].totalCost += lineCost;
+      });
+    });
+
+    const rows = Object.values(serviceMap).sort((a, b) => (b.totalIncome - b.totalCost) - (a.totalIncome - a.totalCost));
+    const sumCount = rows.reduce((s, r) => s + r.count, 0);
+    const sumIncome = rows.reduce((s, r) => s + r.totalIncome, 0);
+    const sumCost = rows.reduce((s, r) => s + r.totalCost, 0);
+    const sumNet = sumIncome - sumCost;
+
+    const handleExportProfitability = () => {
+      const headers = [
+        'الخدمة',
+        'عدد المرات',
+        `إجمالي الدخل بعد الخصومات (${settings.currency})`,
+        `إجمالي التكلفة (${settings.currency})`,
+        `الصافي (${settings.currency})`
+      ];
+      const dataRows: (string | number)[][] = rows.map(r => [
+        r.name,
+        r.count,
+        Number(r.totalIncome.toFixed(2)),
+        Number(r.totalCost.toFixed(2)),
+        Number((r.totalIncome - r.totalCost).toFixed(2))
+      ]);
+      dataRows.push([
+        'الإجمالي الكلي',
+        sumCount,
+        Number(sumIncome.toFixed(2)),
+        Number(sumCost.toFixed(2)),
+        Number(sumNet.toFixed(2))
+      ]);
+      exportToExcel(`تقرير_أرباح_الخدمات_${activeFrom}_الى_${activeTo}`, 'أرباح وتكلفة الخدمات', headers, dataRows);
+    };
+
+    return (
+      <div className="p-4 sm:p-6 space-y-6" id="print-service-profitability-report" dir="rtl">
+        {/* Header Bar */}
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-emerald-50 border border-emerald-200 p-4 rounded-2xl">
+          <div>
+            <h4 className="font-black text-base text-emerald-950 flex items-center gap-2">
+              <TrendingUp size={20} className="text-emerald-600" />
+              <span>تقرير أرباح وتكلفة الخدمات ({dateLabel})</span>
+            </h4>
+            <p className="text-xs text-emerald-800 mt-0.5">
+              إجمالي الدخل الفعلي بعد الخصومات، مطروحاً منه التكلفة التقديرية لكل خدمة، للوصول إلى صافي الربح الدقيق.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <button
+              type="button"
+              onClick={handleExportProfitability}
+              disabled={rows.length === 0}
+              className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Download size={15} />
+              <span>تصدير إكسل (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { import('../utils/print').then(m => m.handlePrintReceipt('print-service-profitability-report', true, 'a4')); }}
+              className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Printer size={15} />
+              <span>طباعة (A4)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* KPI Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
+            <p className="text-xs font-bold text-slate-500">إجمالي عدد المرات</p>
+            <h3 className="text-2xl font-black font-mono text-slate-900 mt-1">{sumCount}</h3>
+          </div>
+          <div className="bg-white p-4 rounded-2xl border border-indigo-200 shadow-2xs">
+            <p className="text-xs font-bold text-indigo-700">إجمالي الدخل (بعد الخصومات)</p>
+            <h3 className="text-2xl font-black font-mono text-indigo-900 mt-1">
+              {sumIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-xs font-normal text-slate-500">{settings.currency}</span>
+            </h3>
+          </div>
+          <div className="bg-white p-4 rounded-2xl border border-rose-200 shadow-2xs">
+            <p className="text-xs font-bold text-rose-700">إجمالي التكلفة التقديرية</p>
+            <h3 className="text-2xl font-black font-mono text-rose-700 mt-1">
+              {sumCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-xs font-normal text-slate-500">{settings.currency}</span>
+            </h3>
+          </div>
+          <div className="bg-emerald-600 text-white p-4 rounded-2xl shadow-sm">
+            <p className="text-xs font-bold text-emerald-100">إجمالي الصافي (الربح)</p>
+            <h3 className="text-2xl font-black font-mono mt-1">
+              {sumNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span className="text-xs font-normal text-emerald-100">{settings.currency}</span>
+            </h3>
+          </div>
+        </div>
+
+        {/* Service Profitability Table */}
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-slate-100 text-slate-800 font-black border-b border-slate-200">
+                  <th className="py-3.5 px-4">الخدمة</th>
+                  <th className="py-3.5 px-4 text-center">عدد المرات</th>
+                  <th className="py-3.5 px-4 text-center">إجمالي الدخل (بعد الخصومات)</th>
+                  <th className="py-3.5 px-4 text-center">إجمالي التكلفة</th>
+                  <th className="py-3.5 px-4 text-center">الصافي</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-slate-400 font-bold">
+                      لا توجد خدمات منفذة خلال الفترة المحددة ({dateLabel})
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map(row => {
+                    const net = row.totalIncome - row.totalCost;
+                    return (
+                      <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 font-bold text-slate-900">
+                          <div>{row.name}</div>
+                          <div className="text-[10px] text-slate-400 font-normal">التكلفة المضبوطة: {row.costLabel}</div>
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-slate-800">
+                          {row.count}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-indigo-700">
+                          {row.totalIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-rose-600">
+                          {row.totalCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                        </td>
+                        <td className={`py-3 px-4 text-center font-mono font-black ${net >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              {rows.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-900 text-white font-black border-t-2 border-slate-700">
+                    <td className="py-3.5 px-4">الإجمالي الكلي ({rows.length} خدمة)</td>
+                    <td className="py-3.5 px-4 text-center font-mono text-base">{sumCount}</td>
+                    <td className="py-3.5 px-4 text-center font-mono text-base text-indigo-300">
+                      {sumIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                    </td>
+                    <td className="py-3.5 px-4 text-center font-mono text-base text-rose-300">
+                      {sumCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                    </td>
+                    <td className="py-3.5 px-4 text-center font-mono text-base text-emerald-300">
+                      {sumNet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {settings.currency}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (reportType === 'commission_payouts') {
     const data = commissionPayoutsReportData || { rows: [], totalAmount: 0, count: 0, treasuryBreakdown: [] };
     const dateLabel = start.toISOString().split('T')[0] === end.toISOString().split('T')[0] 

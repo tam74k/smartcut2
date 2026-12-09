@@ -3118,6 +3118,8 @@ export const DB = {
         employee_commission_percentage: s.employeeCommissionPercentage ?? s.commissionRate ?? 0,
         employee_commission_amount: s.employeeCommissionAmount ?? s.commissionAmount ?? 0,
         commissionable_amount: s.commissionableAmount ?? (s as any).commissionable_amount ?? null,
+        estimated_cost_type: s.estimatedCostType || (s as any).estimated_cost_type || 'fixed',
+        estimated_cost_value: (s.estimatedCostValue !== undefined && s.estimatedCostValue !== null && s.estimatedCostValue !== '') ? Number(s.estimatedCostValue) : 0,
         is_target_exempt: s.isTargetExempt ? 1 : 0,
         referral_commission_type: s.referralCommissionType || 'percentage',
         referral_commission_amount: s.referralCommissionAmount ?? 0,
@@ -3152,6 +3154,16 @@ export const DB = {
         if (error.message?.includes('price3')) {
           const added = await ensureColumn('services', 'price3', 'NUMERIC(10,2)');
           if (!added) delete snap.price3;
+          retried = true;
+        }
+        if (error.message?.includes('estimated_cost_type')) {
+          const added = await ensureColumn('services', 'estimated_cost_type', 'TEXT');
+          if (!added) delete snap.estimated_cost_type;
+          retried = true;
+        }
+        if (error.message?.includes('estimated_cost_value')) {
+          const added = await ensureColumn('services', 'estimated_cost_value', 'NUMERIC(10,2)');
+          if (!added) delete snap.estimated_cost_value;
           retried = true;
         }
         if (error.message?.includes('branch_prices')) { delete snap.branch_prices; retried = true; }
@@ -4896,17 +4908,17 @@ export const DB = {
         minEmployees: 1,
         maxEmployees: 5,
         priceEgp1m: 350,
-        priceEgp3m: 1000,
-        priceEgp6m: 1950,
-        priceEgp12m: 3500,
+        priceEgp3m: 950,
+        priceEgp6m: 1750,
+        priceEgp12m: 3000,
         priceUsd1m: 10,
         priceUsd3m: 28,
         priceUsd6m: 53,
         priceUsd12m: 100,
         branchPriceEgp1m: 230,
-        branchPriceEgp3m: 670,
-        branchPriceEgp6m: 1300,
-        branchPriceEgp12m: 2300,
+        branchPriceEgp3m: 630,
+        branchPriceEgp6m: 1170,
+        branchPriceEgp12m: 2000,
         branchPriceUsd1m: 7,
         branchPriceUsd3m: 19,
         branchPriceUsd6m: 35,
@@ -4931,17 +4943,17 @@ export const DB = {
         minEmployees: 6,
         maxEmployees: 10,
         priceEgp1m: 450,
-        priceEgp3m: 1250,
-        priceEgp6m: 2500,
-        priceEgp12m: 4500,
+        priceEgp3m: 1220,
+        priceEgp6m: 2250,
+        priceEgp12m: 3850,
         priceUsd1m: 17,
         priceUsd3m: 47,
         priceUsd6m: 87,
         priceUsd12m: 160,
         branchPriceEgp1m: 300,
-        branchPriceEgp3m: 830,
-        branchPriceEgp6m: 1670,
-        branchPriceEgp12m: 3000,
+        branchPriceEgp3m: 810,
+        branchPriceEgp6m: 1500,
+        branchPriceEgp12m: 2570,
         branchPriceUsd1m: 11,
         branchPriceUsd3m: 31,
         branchPriceUsd6m: 58,
@@ -4966,17 +4978,17 @@ export const DB = {
         minEmployees: 11,
         maxEmployees: 9999,
         priceEgp1m: 550,
-        priceEgp3m: 1550,
-        priceEgp6m: 3050,
-        priceEgp12m: 5500,
+        priceEgp3m: 1500,
+        priceEgp6m: 2750,
+        priceEgp12m: 4700,
         priceUsd1m: 27,
         priceUsd3m: 75,
         priceUsd6m: 140,
         priceUsd12m: 264,
         branchPriceEgp1m: 370,
-        branchPriceEgp3m: 1030,
-        branchPriceEgp6m: 2030,
-        branchPriceEgp12m: 3670,
+        branchPriceEgp3m: 1000,
+        branchPriceEgp6m: 1830,
+        branchPriceEgp12m: 3130,
         branchPriceUsd1m: 18,
         branchPriceUsd3m: 50,
         branchPriceUsd6m: 93,
@@ -5932,6 +5944,8 @@ export function dbServiceToApp(row: any) {
     commissionableAmount: (row.commissionableAmount !== undefined && row.commissionableAmount !== null && row.commissionableAmount !== '') 
       ? Number(row.commissionableAmount) 
       : ((row.commissionable_amount !== undefined && row.commissionable_amount !== null && row.commissionable_amount !== '') ? Number(row.commissionable_amount) : undefined),
+    estimatedCostType: (row.estimatedCostType || row.estimated_cost_type) === 'percentage' ? 'percentage' : 'fixed',
+    estimatedCostValue: Number(row.estimatedCostValue ?? row.estimated_cost_value ?? 0) || 0,
     isTargetExempt: Boolean(row.isTargetExempt ?? row.is_target_exempt),
     referralCommissionType: row.referralCommissionType || row.referral_commission_type || 'percentage',
     referralCommissionAmount: Number(row.referralCommissionAmount ?? row.referral_commission_amount ?? 0),
