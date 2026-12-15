@@ -1,6 +1,7 @@
 import { AppSettings } from '../types';
 import { DB } from './db';
 import { generateBookingPdfBase64, generateInvoicePdfBase64 } from '../utils/pdfReceiptGenerator';
+import { getEnglishCurrencyCode } from '../components/InvoiceReceiptCard';
 
 export interface EvolutionSendResult {
   success: boolean;
@@ -87,6 +88,39 @@ export const DEFAULT_WHATSAPP_TEMPLATES = {
 يسعدنا أن نقدم لكم هذا العرض الحصري الخاص لزيارتكم القادمة:
 {offer}
 احجز موعدك الآن وشرفنا في أقرب وقت. نتشرف بلقائكم دائماً! ✨`
+};
+
+export const DEFAULT_WHATSAPP_TEMPLATES_EN = {
+  invoiceTemplate: `Hello {clientName} 🌸
+Thank you for visiting {salonName}!
+Your invoice has been issued:
+📄 Invoice #: #{invoiceId}
+📅 Date: {date}
+✂️ Services: {services}
+💰 Total: {total} {currency}
+💵 Paid: {paid} {currency}
+{remainingText}
+We look forward to seeing you again! ✨`,
+
+  bookingTemplate: `Hello {clientName} 🌸
+Your appointment at {salonName} is confirmed:
+🎫 Booking #: #{bookingId}
+📅 Appointment: {date} at {time}
+✂️ Services: {services}
+💈 Specialist: {employeeName}
+📍 Branch: {branchName}
+Please arrive 10 minutes before your appointment. Thank you! ✨`,
+
+  bookingUpdateTemplate: `Hello {clientName} 🌸
+Your booking details at {salonName} have been updated:
+🎫 Booking #: #{bookingId}
+📅 Updated Appointment: {date} at {time}
+✂️ Services: {services}
+💈 Specialist: {employeeName}
+📍 Branch: {branchName}
+{locationText}
+📎 Your updated booking receipt (PDF) is attached.
+Please arrive 10 minutes before your appointment. Thank you! ✨`
 };
 
 /**
@@ -566,24 +600,31 @@ export const EvolutionApiService = {
     const phone = invoice.clientPhone || invoice.phone;
     if (!phone || String(phone).replace(/\D/g, '').length < 7 || phone === '0000000000') return { success: false, error: 'رقم هاتف العميل غير مسجل أو غير صالح' };
 
-    let servicesList = 'خدمات متنوعة';
+    const isEn = settings.invoiceLanguage === 'en';
+    const currencyDisplay = isEn ? getEnglishCurrencyCode(settings.currency || 'ر.س') : (settings.currency || 'ر.س');
+
+    let servicesList = isEn ? 'Services' : 'خدمات متنوعة';
     if (Array.isArray(invoice.items)) {
-      servicesList = invoice.items.map((it: any) => it.serviceName || it.name || 'خدمة').join('، ');
+      servicesList = invoice.items.map((it: any) => it.serviceName || it.name || (isEn ? 'Service' : 'خدمة')).join(isEn ? ', ' : '، ');
     } else if (typeof invoice.items === 'string') {
       try {
         const parsed = JSON.parse(invoice.items);
         if (Array.isArray(parsed)) {
-          servicesList = parsed.map((it: any) => it.serviceName || it.name || 'خدمة').join('، ');
+          servicesList = parsed.map((it: any) => it.serviceName || it.name || (isEn ? 'Service' : 'خدمة')).join(isEn ? ', ' : '، ');
         }
       } catch (e) {}
     }
 
     const remaining = Number(invoice.remaining ?? 0);
-    const remainingText = remaining > 0.01 ? `⏳ المتبقي (آجل): ${remaining.toFixed(2)} ${settings.currency || 'ر.س'}` : '';
+    const remainingText = remaining > 0.01
+      ? (isEn ? `⏳ Remaining Balance: ${remaining.toFixed(2)} ${currencyDisplay}` : `⏳ المتبقي (آجل): ${remaining.toFixed(2)} ${currencyDisplay}`)
+      : '';
 
-    const template = settings.whatsappSettings?.invoiceTemplate || DEFAULT_WHATSAPP_TEMPLATES.invoiceTemplate;
+    const template = isEn
+      ? DEFAULT_WHATSAPP_TEMPLATES_EN.invoiceTemplate
+      : (settings.whatsappSettings?.invoiceTemplate || DEFAULT_WHATSAPP_TEMPLATES.invoiceTemplate);
     const message = interpolateTemplate(template, {
-      clientName: invoice.clientName || 'عميلنا العزيز',
+      clientName: invoice.clientName || (isEn ? 'Valued Client' : 'عميلنا العزيز'),
       invoiceId: invoice.invoiceNumber || invoice.id,
       date: (invoice.date || new Date().toISOString()).split('T')[0],
       services: servicesList,
@@ -591,8 +632,8 @@ export const EvolutionApiService = {
       paid: Number(invoice.paid || 0).toFixed(2),
       remaining: remaining.toFixed(2),
       remainingText,
-      currency: settings.currency || 'ر.س',
-      salonName: settings.salonName || 'صالون سمارت كت'
+      currency: currencyDisplay,
+      salonName: settings.salonName || (isEn ? 'Smart Cut Salon' : 'صالون سمارت كت')
     });
 
     const branchObj = settings.branches?.find(b => b.id === (branchId || invoice.branchId));
@@ -627,37 +668,40 @@ export const EvolutionApiService = {
       return { success: false, error: 'رقم هاتف العميل غير صالح أو غير مسجل' };
     }
 
-    let servicesList = 'خدمات الحجز';
+    const isEn = settings.invoiceLanguage === 'en';
+    let servicesList = isEn ? 'Booking Services' : 'خدمات الحجز';
     if (Array.isArray(booking.services)) {
-      servicesList = booking.services.map((s: any) => s.serviceName || s.name || 'خدمة').join('، ');
+      servicesList = booking.services.map((s: any) => s.serviceName || s.name || (isEn ? 'Service' : 'خدمة')).join(isEn ? ', ' : '، ');
     } else if (typeof booking.services === 'string') {
       try {
         const parsed = JSON.parse(booking.services);
         if (Array.isArray(parsed)) {
-          servicesList = parsed.map((s: any) => s.serviceName || s.name || 'خدمة').join('، ');
+          servicesList = parsed.map((s: any) => s.serviceName || s.name || (isEn ? 'Service' : 'خدمة')).join(isEn ? ', ' : '، ');
         }
       } catch (e) {}
     }
 
     const branchObj = settings.branches?.find(b => b.id === (branchId || booking.branchId));
-    const branchName = branchObj?.name || 'الفرع الرئيسي';
+    const branchName = branchObj?.name || (isEn ? 'Main Branch' : 'الفرع الرئيسي');
 
     const rawBookingCode = booking.bookingCode || booking.queueNumber || booking.id || '';
-    let template = isUpdate
-      ? (settings.whatsappSettings?.bookingUpdateTemplate || DEFAULT_WHATSAPP_TEMPLATES.bookingUpdateTemplate)
-      : (settings.whatsappSettings?.bookingTemplate || DEFAULT_WHATSAPP_TEMPLATES.bookingTemplate);
+    const template = isEn
+      ? (isUpdate ? DEFAULT_WHATSAPP_TEMPLATES_EN.bookingUpdateTemplate : DEFAULT_WHATSAPP_TEMPLATES_EN.bookingTemplate)
+      : (isUpdate
+          ? (settings.whatsappSettings?.bookingUpdateTemplate || DEFAULT_WHATSAPP_TEMPLATES.bookingUpdateTemplate)
+          : (settings.whatsappSettings?.bookingTemplate || DEFAULT_WHATSAPP_TEMPLATES.bookingTemplate));
 
-    const locationText = booking.location ? `📍 المكان: ${booking.location}` : '';
+    const locationText = booking.location ? (isEn ? `📍 Location: ${booking.location}` : `📍 المكان: ${booking.location}`) : '';
     const message = interpolateTemplate(template, {
-      clientName: booking.clientName || 'عميلنا العزيز',
+      clientName: booking.clientName || (isEn ? 'Valued Client' : 'عميلنا العزيز'),
       bookingId: String(rawBookingCode),
       date: booking.date || '',
       time: booking.time || '',
       services: servicesList,
-      employeeName: booking.employeeName || (booking as any).barberName || 'حسب التوفر',
+      employeeName: booking.employeeName || (booking as any).barberName || (isEn ? 'Available Staff' : 'حسب التوفر'),
       branchName,
       salonAddress: branchObj?.address || settings.address || '',
-      salonName: settings.salonName || 'صالون سمارت كت',
+      salonName: settings.salonName || (isEn ? 'Smart Cut Salon' : 'صالون سمارت كت'),
       locationText
     });
 

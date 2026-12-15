@@ -2398,7 +2398,7 @@ export function SettingsScreen({
             </div>
             <h3 className="text-base font-bold text-slate-800">إعدادات طباعة الفواتير والإيصالات</h3>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-[12px] font-bold text-slate-700 mb-1">مقاس ورق الفاتورة</label>
               <select
@@ -2410,6 +2410,18 @@ export function SettingsScreen({
                 <option value="58mm">إيصال حراري 58 مم (Thermal 58mm)</option>
                 <option value="a4">صفحة قياسية A4</option>
               </select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-bold text-slate-700 mb-1">لغة الفاتورة وإيصال الحجز</label>
+              <select
+                value={settings.invoiceLanguage || 'ar'}
+                onChange={(e) => handleChange('invoiceLanguage', e.target.value as 'ar' | 'en')}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-[13px] focus:border-primary outline-none transition-colors font-semibold"
+              >
+                <option value="ar">العربية (الافتراضي - RTL)</option>
+                <option value="en">English (إنجليزي بالكامل - LTR)</option>
+              </select>
+              <p className="text-[10px] text-slate-500 mt-1">تُطبق على فاتورة العميل، إيصال الحجز، تذكرة الدور، ورسالة واتساب (مع زر تبديل سريع عند الطباعة)</p>
             </div>
             <div>
               <label className="block text-[12px] font-bold text-slate-700 mb-1">اسم الطابعة المعرفة</label>

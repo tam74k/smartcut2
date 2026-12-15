@@ -459,6 +459,8 @@ export function POSScreen({
   const [singleTreasury, setSingleTreasury] = useState(settings.treasuries.find(t => !t.isMain)?.id || settings.treasuries[0]?.id || '');
   const [splitAmounts, setSplitAmounts] = useState<Record<string, number>>({});
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [receiptLangOverride, setReceiptLangOverride] = useState<'ar' | 'en' | null>(null);
+  const effectiveReceiptLang: 'ar' | 'en' = receiptLangOverride || settings.invoiceLanguage || 'ar';
   const [completedInvoice, setCompletedInvoice] = useState<Invoice | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const [mobilePrintNotice, setMobilePrintNotice] = useState<string | null>(null);
@@ -5984,6 +5986,7 @@ export function POSScreen({
               branches={branches}
               activeBranchId={activeBranchId}
               currentUser={currentUser}
+              language={effectiveReceiptLang}
             />
           </div>
         )}
@@ -5993,29 +5996,48 @@ export function POSScreen({
       {showReceiptModal && completedInvoice && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] w-full max-w-sm">
-            <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+            <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50 gap-2">
               <div>
                 <h3 className="font-extrabold text-sm text-slate-800">فاتورة نقطة البيع</h3>
                 <p className="text-[11px] text-slate-500 font-mono mt-0.5">#{completedInvoice.id}</p>
               </div>
-              <button 
-                onClick={handleCloseReceiptModal} 
-                className="text-slate-400 hover:text-red-500 hover:bg-red-50 p-1.5 rounded-xl transition-colors cursor-pointer" 
-                title="إغلاق وبدء فاتورة جديدة (Esc)"
-              >
-                <X size={20}/>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center bg-white border border-slate-200 rounded-lg p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setReceiptLangOverride('ar')}
+                    className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${effectiveReceiptLang === 'ar' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    عربي
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptLangOverride('en')}
+                    className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${effectiveReceiptLang === 'en' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    EN
+                  </button>
+                </div>
+                <button 
+                  onClick={handleCloseReceiptModal} 
+                  className="text-slate-400 hover:text-red-500 hover:bg-red-50 p-1.5 rounded-xl transition-colors cursor-pointer" 
+                  title="إغلاق وبدء فاتورة جديدة (Esc)"
+                >
+                  <X size={20}/>
+                </button>
+              </div>
             </div>
             
             {/* Thermal Paper Preview Area using InvoiceReceiptCard */}
             <div className="bg-slate-100 p-4 overflow-y-auto flex justify-center max-h-[65vh]">
-              <div id="receipt-content" className="bg-white shadow-sm p-2 w-full rounded-xl">
+              <div id="receipt-content" className="bg-white shadow-sm p-2 w-full rounded-xl" dir={effectiveReceiptLang === 'en' ? 'ltr' : 'rtl'}>
                 <InvoiceReceiptCard
                   invoice={completedInvoice}
                   settings={settings}
                   branches={branches}
                   activeBranchId={activeBranchId}
                   currentUser={currentUser}
+                  language={effectiveReceiptLang}
                 />
               </div>
             </div>

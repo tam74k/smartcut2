@@ -1387,6 +1387,7 @@ export const DB = {
       res.requireEmployeeForServices = data.require_employee_for_services !== undefined ? toBool(data.require_employee_for_services) : (uiSet.requireEmployeeForServices !== undefined ? toBool(uiSet.requireEmployeeForServices) : false);
       res.whatsappEnabled = data.whatsapp_enabled !== undefined ? toBool(data.whatsapp_enabled) : (uiSet.whatsappEnabled !== undefined ? toBool(uiSet.whatsappEnabled) : true);
       res.whatsappSettings = (typeof data.whatsapp_settings === 'object' && data.whatsapp_settings) ? data.whatsapp_settings : (uiSet.whatsappSettings || {});
+      res.invoiceLanguage = (uiSet.invoiceLanguage === 'en' || data.invoice_language === 'en') ? 'en' : 'ar';
 
       // ربط حقل evolution_api_url في جدول app_settings بشكل مباشر وصريح
       res.evolutionApiUrl = data.evolution_api_url || res.evolutionApiUrl || (data as any)?.evolutionApiUrl || null;
@@ -1477,6 +1478,7 @@ export const DB = {
         requireEmployeeForServices: settings.requireEmployeeForServices !== undefined ? Boolean(settings.requireEmployeeForServices) : (existingUiSettings.requireEmployeeForServices ?? false),
         whatsappEnabled: settings.whatsappEnabled !== undefined ? Boolean(settings.whatsappEnabled) : (existingUiSettings.whatsappEnabled ?? (existing?.whatsapp_enabled !== undefined ? toBool(existing.whatsapp_enabled) : true)),
         whatsappSettings: settings.whatsappSettings || existingUiSettings.whatsappSettings || null,
+        invoiceLanguage: (settings.invoiceLanguage || existingUiSettings.invoiceLanguage || 'ar') === 'en' ? 'en' : 'ar',
         hrSettings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null,
         hr_settings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null
       };

@@ -14,7 +14,22 @@ interface InvoiceReceiptCardProps {
   activeBranchId?: string;
   currentUser?: any;
   className?: string;
+  language?: 'ar' | 'en';
 }
+
+export const getEnglishCurrencyCode = (currency?: string): string => {
+  const c = String(currency || 'EGP').trim();
+  if (/ج\.?م|جنيه|egp/i.test(c)) return 'EGP';
+  if (/ر\.?س|ريال|sar/i.test(c)) return 'SAR';
+  if (/د\.?إ|درهم|aed/i.test(c)) return 'AED';
+  if (/د\.?ك|kwd/i.test(c)) return 'KWD';
+  if (/ر\.?ق|qar/i.test(c)) return 'QAR';
+  if (/د\.?ب|bhd/i.test(c)) return 'BHD';
+  if (/ر\.?ع|omr/i.test(c)) return 'OMR';
+  if (/د\.?أ|jod/i.test(c)) return 'JOD';
+  if (/usd|\$/i.test(c)) return 'USD';
+  return c;
+};
 
 /**
  * Check if the salon or branch is located in Saudi Arabia
@@ -43,13 +58,14 @@ export const formatInvoiceDate = (dateRaw?: string): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-export const formatInvoiceTime = (dateRaw?: string): string => {
+export const formatInvoiceTime = (dateRaw?: string, lang: 'ar' | 'en' = 'ar'): string => {
   const pad = (n: number) => n.toString().padStart(2, '0');
+  const isEn = lang === 'en';
   if (!dateRaw) {
     const d = new Date();
     const hours = d.getHours();
     const minutes = pad(d.getMinutes());
-    const ampm = hours >= 12 ? 'م' : 'ص';
+    const ampm = hours >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
     const formattedHours = pad(hours % 12 || 12);
     return `${formattedHours}:${minutes} ${ampm}`;
   }
@@ -57,7 +73,7 @@ export const formatInvoiceTime = (dateRaw?: string): string => {
   if (isNaN(d.getTime())) return '';
   const hours = d.getHours();
   const minutes = pad(d.getMinutes());
-  const ampm = hours >= 12 ? 'م' : 'ص';
+  const ampm = hours >= 12 ? (isEn ? 'PM' : 'م') : (isEn ? 'AM' : 'ص');
   const formattedHours = pad(hours % 12 || 12);
   return `${formattedHours}:${minutes} ${ampm}`;
 };
@@ -185,6 +201,13 @@ export const executePrintInvoiceReceipt = (elementId: string, invoiceId?: string
   }
 
   const printContent = printElement.outerHTML;
+  const isLtr = printElement.getAttribute('dir') === 'ltr';
+  const htmlDir = isLtr ? 'ltr' : 'rtl';
+  const htmlLang = isLtr ? 'en' : 'ar';
+  const textAlign = isLtr ? 'left' : 'right';
+  const docTitle = isLtr
+    ? `Print Invoice${invoiceId ? ' - ' + escapeHtml(invoiceId) : ''}`
+    : `طباعة الفاتورة${invoiceId ? ' - ' + escapeHtml(invoiceId) : ''}`;
 
   // 1. Electron Desktop App silent direct print (Zero dialogs!)
   if (typeof window !== 'undefined' && (window as any).desktopAPI?.printSilent) {
@@ -219,19 +242,19 @@ export const executePrintInvoiceReceipt = (elementId: string, invoiceId?: string
     if (doc) {
       doc.open();
       doc.write(`<!DOCTYPE html>
-<html dir="rtl" lang="ar">
+<html dir="${htmlDir}" lang="${htmlLang}">
 <head>
   <meta charset="utf-8">
-  <title>طباعة الفاتورة${invoiceId ? ' - ' + escapeHtml(invoiceId) : ''}</title>
+  <title>${docTitle}</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; color: #000 !important; }
     body {
       margin: 0 auto;
       padding: 1.5mm 2.5mm;
       background-color: #fff;
-      direction: rtl;
-      text-align: right;
-      font-family: "Cairo", system-ui, -apple-system, sans-serif;
+      direction: ${htmlDir};
+      text-align: ${textAlign};
+      font-family: ${isLtr ? 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif' : '"Cairo", system-ui, -apple-system, sans-serif'};
       color: #000 !important;
       font-size: 10.5px;
       font-weight: bold;
@@ -294,7 +317,7 @@ export const executePrintInvoiceReceipt = (elementId: string, invoiceId?: string
   const printEl = document.createElement('div');
   printEl.id = 'print-invoice-receipt-direct';
   printEl.className = 'hidden print:block fixed inset-0 bg-white z-[9999] p-2 text-black';
-  printEl.dir = 'rtl';
+  printEl.dir = htmlDir;
   printEl.innerHTML = printContent;
   document.body.appendChild(printEl);
   window.print();
@@ -312,16 +335,24 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
   branches,
   activeBranchId,
   currentUser,
-  className = ''
+  className = '',
+  language
 }) => {
+  const effectiveLang: 'ar' | 'en' = language || settings.invoiceLanguage || 'ar';
+  const isEn = effectiveLang === 'en';
+  const dir = isEn ? 'ltr' : 'rtl';
+  const alignStart = isEn ? 'left' : 'right';
+  const alignEnd = isEn ? 'right' : 'left';
+  const cur = isEn ? getEnglishCurrencyCode(settings.currency) : settings.currency;
+
   const totals = calculateInvoiceReceiptTotals(invoice, settings);
   const invoiceDateStr = formatInvoiceDate(invoice.date);
-  const invoiceTimeStr = formatInvoiceTime(invoice.date);
+  const invoiceTimeStr = formatInvoiceTime(invoice.date, effectiveLang);
   const cleanAddress = getInvoiceCleanAddress(invoice, settings, branches, activeBranchId);
   const contactPhones = getInvoiceContactPhones(invoice, settings, branches, activeBranchId);
   const branchObj = branches?.find(b => b.id === (invoice.branchId || activeBranchId));
-  const branchName = branchObj?.name || 'داخل الصالون';
-  const salonTitle = settings.salonName || 'صالون العناية';
+  const branchName = branchObj?.name || (isEn ? 'In-Salon' : 'داخل الصالون');
+  const salonTitle = settings.salonName || (isEn ? 'Beauty & Grooming Salon' : 'صالون العناية');
   const barcodeCode = invoice.id || 'INV000000';
   const barcodeSvg = generateCode39Svg(barcodeCode, 24);
 
@@ -331,7 +362,7 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
     invoice.createdBy || 
     currentUser?.name || 
     (currentUser as any)?.username || 
-    'الكاشير';
+    (isEn ? 'Cashier' : 'الكاشير');
 
   // Check if salon is in Saudi Arabia for ZATCA QR
   const showZatcaQr = isSaudiSalon(settings, branches, invoice.branchId || activeBranchId);
@@ -343,17 +374,29 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
     vatTotal: totals.vatAmt
   }) : '')) : '';
 
-  const invoiceBadge = invoice.status === 'cancelled'
-    ? 'فاتورة ملغاة'
-    : (invoice.isWaselInvoice
-      ? 'فاتورة واصل (خدمات مجانية)'
-      : (invoice.isRemedyInvoice
-        ? 'فاتورة إصلاح مجاني (ضمان)'
-        : (totals.isFullyDeferred
-          ? (settings.vatEnabled ? 'فاتورة ضريبية مبسطة (آجلة بالكامل)' : 'فاتورة مبيعات آجلة بالكامل')
-          : totals.isPartiallyDeferred
-            ? (settings.vatEnabled ? 'فاتورة ضريبية مبسطة (سداد جزئي + آجل)' : 'فاتورة مبيعات (سداد جزئي + آجل)')
-            : (settings.vatEnabled ? 'فاتورة ضريبية مبسطة' : 'فاتورة مبيعات'))));
+  const invoiceBadge = isEn
+    ? (invoice.status === 'cancelled'
+      ? 'Cancelled Invoice'
+      : (invoice.isWaselInvoice
+        ? 'Complimentary Invoice'
+        : (invoice.isRemedyInvoice
+          ? 'Free Warranty Repair'
+          : (totals.isFullyDeferred
+            ? (settings.vatEnabled ? 'Simplified Tax Invoice (Deferred)' : 'Deferred Sales Invoice')
+            : totals.isPartiallyDeferred
+              ? (settings.vatEnabled ? 'Simplified Tax Invoice (Partial)' : 'Sales Invoice (Partial)')
+              : (settings.vatEnabled ? 'Simplified Tax Invoice' : 'Sales Invoice')))))
+    : (invoice.status === 'cancelled'
+      ? 'فاتورة ملغاة'
+      : (invoice.isWaselInvoice
+        ? 'فاتورة واصل (خدمات مجانية)'
+        : (invoice.isRemedyInvoice
+          ? 'فاتورة إصلاح مجاني (ضمان)'
+          : (totals.isFullyDeferred
+            ? (settings.vatEnabled ? 'فاتورة ضريبية مبسطة (آجلة بالكامل)' : 'فاتورة مبيعات آجلة بالكامل')
+            : totals.isPartiallyDeferred
+              ? (settings.vatEnabled ? 'فاتورة ضريبية مبسطة (سداد جزئي + آجل)' : 'فاتورة مبيعات (سداد جزئي + آجل)')
+              : (settings.vatEnabled ? 'فاتورة ضريبية مبسطة' : 'فاتورة مبيعات')))));
 
   const advanceList = invoice.advancePayments || [];
 
@@ -361,16 +404,16 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
     <div
       id={id}
       className={`bg-white shadow-sm w-full max-w-[280px] text-black font-sans select-text ${className}`}
-      dir="rtl"
+      dir={dir}
       style={{
         width: '100%',
         maxWidth: '72mm',
         padding: '3.5mm 4mm',
-        fontFamily: '"Cairo", system-ui, -apple-system, sans-serif',
+        fontFamily: isEn ? 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif' : '"Cairo", system-ui, -apple-system, sans-serif',
         color: '#000',
         backgroundColor: '#fff',
-        direction: 'rtl',
-        textAlign: 'right',
+        direction: dir,
+        textAlign: alignStart,
         margin: '0 auto',
         boxSizing: 'border-box'
       }}
@@ -417,49 +460,49 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
 
       <div style={{ borderBottom: '1px solid #000', margin: '6px 0' }}></div>
 
-      {/* 3. Invoice Metadata List (Each on its own line) */}
+      {/* 3. Invoice Metadata List */}
       <div style={{ fontSize: '10.5px', fontWeight: 'bold', color: '#000', lineHeight: '1.45', marginBottom: '6px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-          <span>رقم الفاتورة:</span>
+          <span>{isEn ? 'Invoice No:' : 'رقم الفاتورة:'}</span>
           <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{invoice.id}</span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-          <span>التاريخ:</span>
+          <span>{isEn ? 'Date:' : 'التاريخ:'}</span>
           <span style={{ color: '#000' }}>{invoiceDateStr} {invoiceTimeStr}</span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-          <span>العميل:</span>
-          <span style={{ fontWeight: 'bold', color: '#000' }}>{invoice.clientName || 'عميل نقدي'}</span>
+          <span>{isEn ? 'Client:' : 'العميل:'}</span>
+          <span style={{ fontWeight: 'bold', color: '#000' }}>{invoice.clientName || (isEn ? 'Walk-in Client' : 'عميل نقدي')}</span>
         </div>
         {invoice.clientPhone && (
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-            <span>جوال العميل:</span>
+            <span>{isEn ? 'Phone:' : 'جوال العميل:'}</span>
             <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }} dir="ltr">{invoice.clientPhone}</span>
           </div>
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-          <span>الفرع:</span>
+          <span>{isEn ? 'Branch:' : 'الفرع:'}</span>
           <span style={{ color: '#000' }}>{branchName}</span>
         </div>
         {settings.taxNumber && (
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-            <span>الرقم الضريبي:</span>
+            <span>{isEn ? 'VAT No:' : 'الرقم الضريبي:'}</span>
             <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{settings.taxNumber}</span>
           </div>
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #000', marginTop: '2px', paddingTop: '2px', color: '#000' }}>
-          <span>منفذ العملية (الكاشير):</span>
+          <span>{isEn ? 'Cashier:' : 'منفذ العملية (الكاشير):'}</span>
           <span style={{ fontWeight: 'bold', color: '#000' }}>{cashierName}</span>
         </div>
         {invoice.isWaselInvoice && (
           <div style={{ marginTop: '4px', padding: '3px 5px', border: '1px solid #000', backgroundColor: '#f9f9f9', fontSize: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000' }}>
-              <span>المستفيد من واصل:</span>
+              <span>{isEn ? 'Beneficiary:' : 'المستفيد من واصل:'}</span>
               <span style={{ fontWeight: 'bold' }}>{invoice.waselRecipientName || invoice.clientName || '-'}</span>
             </div>
             {invoice.waselReason && (
               <div style={{ marginTop: '2px', color: '#000' }}>
-                <span>السبب / الملاحظة: </span>
+                <span>{isEn ? 'Reason / Note: ' : 'السبب / الملاحظة: '}</span>
                 <span style={{ fontWeight: 'normal' }}>{invoice.waselReason}</span>
               </div>
             )}
@@ -467,7 +510,7 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
         )}
         {invoice.isRemedyInvoice && (
           <div style={{ marginTop: '4px', padding: '3px 5px', border: '1px solid #000', backgroundColor: '#f9f9f9', fontSize: '10px' }}>
-            <div style={{ color: '#000', fontWeight: 'bold' }}>إصلاح مجاني (ضمان الصالون)</div>
+            <div style={{ color: '#000', fontWeight: 'bold' }}>{isEn ? 'Free Repair (Salon Warranty)' : 'إصلاح مجاني (ضمان الصالون)'}</div>
             {invoice.remedyReason && (
               <div style={{ marginTop: '2px', color: '#000', fontWeight: 'normal' }}>{invoice.remedyReason}</div>
             )}
@@ -478,12 +521,12 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
       <div style={{ borderBottom: '1px solid #000', margin: '6px 0' }}></div>
 
       {/* 4. Services & Products Table */}
-      <table style={{ width: '100%', fontSize: '10.5px', textAlign: 'right', borderCollapse: 'collapse', color: '#000', margin: '4px 0' }}>
+      <table style={{ width: '100%', fontSize: '10.5px', textAlign: alignStart, borderCollapse: 'collapse', color: '#000', margin: '4px 0' }}>
         <thead>
           <tr style={{ borderBottom: '1.5px solid #000', color: '#000' }}>
-            <th style={{ padding: '3px 0', width: '52%', textAlign: 'right', color: '#000', fontWeight: 'bold' }}>الصنف</th>
-            <th style={{ padding: '3px 0', width: '18%', textAlign: 'center', color: '#000', fontWeight: 'bold' }}>الكمية</th>
-            <th style={{ padding: '3px 0', width: '30%', textAlign: 'left', color: '#000', fontWeight: 'bold' }}>السعر</th>
+            <th style={{ padding: '3px 0', width: '52%', textAlign: alignStart, color: '#000', fontWeight: 'bold' }}>{isEn ? 'Item' : 'الصنف'}</th>
+            <th style={{ padding: '3px 0', width: '18%', textAlign: 'center', color: '#000', fontWeight: 'bold' }}>{isEn ? 'Qty' : 'الكمية'}</th>
+            <th style={{ padding: '3px 0', width: '30%', textAlign: alignEnd, color: '#000', fontWeight: 'bold' }}>{isEn ? 'Price' : 'السعر'}</th>
           </tr>
         </thead>
         <tbody>
@@ -495,31 +538,31 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
 
             return (
               <tr key={item.id || idx} style={{ borderBottom: '1px solid #000', color: '#000' }}>
-                <td style={{ padding: '3px 0', textAlign: 'right', color: '#000' }}>
+                <td style={{ padding: '3px 0', textAlign: alignStart, color: '#000' }}>
                   <div style={{ fontWeight: 'bold', color: '#000', lineHeight: '1.25' }}>
                     {item.serviceName}
                     {isProd && (
-                      <span style={{ fontSize: '9px', border: '1px solid #000', padding: '0 2px', marginRight: '3px', fontWeight: 'bold', color: '#000' }}>
-                        منتج
+                      <span style={{ fontSize: '9px', border: '1px solid #000', padding: '0 2px', marginInlineStart: '3px', fontWeight: 'bold', color: '#000' }}>
+                        {isEn ? 'Product' : 'منتج'}
                       </span>
                     )}
                   </div>
                   {item.technicianName && (
                     <div style={{ fontSize: '9.5px', color: '#000', fontWeight: 'bold', marginTop: '1px' }}>
-                      بواسطة: {item.technicianName}
+                      {isEn ? 'By: ' : 'بواسطة: '}{item.technicianName}
                     </div>
                   )}
                   {lineDisc > 0 && (
                     <div style={{ fontSize: '9px', color: '#000', fontWeight: 'bold' }}>
-                      خصم: -{lineDisc.toFixed(2)}
+                      {isEn ? 'Discount: ' : 'خصم: '}-{lineDisc.toFixed(2)}
                     </div>
                   )}
                 </td>
                 <td style={{ padding: '3px 0', textAlign: 'center', fontWeight: 'bold', color: '#000' }}>
                   {qty}
                 </td>
-                <td style={{ padding: '3px 0', textAlign: 'left', fontWeight: 'bold', color: '#000', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                  {lineFinal.toFixed(2)} {settings.currency}
+                <td style={{ padding: '3px 0', textAlign: alignEnd, fontWeight: 'bold', color: '#000', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                  {lineFinal.toFixed(2)} {cur}
                 </td>
               </tr>
             );
@@ -533,34 +576,34 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
       <div style={{ fontSize: '10.5px', lineHeight: '1.45', color: '#000', fontWeight: 'bold' }}>
         {totals.totalDiscounts > 0 && (
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', marginBottom: '1px' }}>
-            <span>المجموع:</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.grossItems.toFixed(2)} {settings.currency}</span>
+            <span>{isEn ? 'Subtotal:' : 'المجموع:'}</span>
+            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.grossItems.toFixed(2)} {cur}</span>
           </div>
         )}
 
         {totals.lineDiscounts > 0 && (
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', marginBottom: '1px' }}>
-            <span>خصم البنود:</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.lineDiscounts.toFixed(2)} {settings.currency}</span>
+            <span>{isEn ? 'Items Discount:' : 'خصم البنود:'}</span>
+            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.lineDiscounts.toFixed(2)} {cur}</span>
           </div>
         )}
 
         {totals.generalDiscount > 0 && (
           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', marginBottom: '1px' }}>
-            <span>الخصم الإضافي:</span>
-            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.generalDiscount.toFixed(2)} {settings.currency}</span>
+            <span>{isEn ? 'Extra Discount:' : 'الخصم الإضافي:'}</span>
+            <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.generalDiscount.toFixed(2)} {cur}</span>
           </div>
         )}
 
         {settings.vatEnabled && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontSize: '10px', marginBottom: '1px' }}>
-              <span>المبلغ قبل الضريبة:</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.baseTotal.toFixed(2)} {settings.currency}</span>
+              <span>{isEn ? 'Amount Before VAT:' : 'المبلغ قبل الضريبة:'}</span>
+              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.baseTotal.toFixed(2)} {cur}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontSize: '10px', marginBottom: '1px' }}>
-              <span>الضريبة ({settings.vatRate || 15}%):</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.vatAmt.toFixed(2)} شامل</span>
+              <span>{isEn ? `VAT (${settings.vatRate || 15}%):` : `الضريبة (${settings.vatRate || 15}%):`}</span>
+              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>{totals.vatAmt.toFixed(2)} {isEn ? 'Incl.' : 'شامل'}</span>
             </div>
           </>
         )}
@@ -568,15 +611,15 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
         {totals.advanceDeduction > 0 && (
           <div style={{ margin: '3px 0', padding: '2px 0', borderTop: '1px solid #000', borderBottom: '1px solid #000' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontWeight: 'bold' }}>
-              <span>المدفوع مقدماً (عربون الحجز):</span>
-              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.advanceDeduction.toFixed(2)} {settings.currency}</span>
+              <span>{isEn ? 'Advance Paid (Deposit):' : 'المدفوع مقدماً (عربون الحجز):'}</span>
+              <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>-{totals.advanceDeduction.toFixed(2)} {cur}</span>
             </div>
             {advanceList.length > 0 && (
               <div style={{ fontSize: '9.5px', color: '#000', marginTop: '2px' }}>
                 {advanceList.map((adv, idx) => (
-                  <div key={adv.id || idx} style={{ display: 'flex', justifyContent: 'space-between', paddingLeft: '4px', color: '#000', fontFamily: 'monospace', fontWeight: 'bold' }}>
-                    <span>• {adv.treasuryName || (adv as any).paymentMethod || 'دفعة'} ({adv.date?.split('T')[0] || ''}):</span>
-                    <span>{Number(adv.amount || 0).toFixed(2)} {settings.currency}</span>
+                  <div key={adv.id || idx} style={{ display: 'flex', justifyContent: 'space-between', paddingInlineStart: '4px', color: '#000', fontFamily: 'monospace', fontWeight: 'bold' }}>
+                    <span>• {adv.treasuryName || (adv as any).paymentMethod || (isEn ? 'Payment' : 'دفعة')} ({adv.date?.split('T')[0] || ''}):</span>
+                    <span>{Number(adv.amount || 0).toFixed(2)} {cur}</span>
                   </div>
                 ))}
               </div>
@@ -586,9 +629,9 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
 
         {/* إجمالي قيمة الفاتورة */}
         <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', marginBottom: '2px', fontSize: '11px', fontWeight: 'bold' }}>
-          <span>إجمالي قيمة الفاتورة:</span>
+          <span>{isEn ? 'Invoice Total:' : 'إجمالي قيمة الفاتورة:'}</span>
           <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>
-            {totals.invoiceTotal.toFixed(2)} {settings.currency}
+            {totals.invoiceTotal.toFixed(2)} {cur}
           </span>
         </div>
 
@@ -606,14 +649,20 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
           color: '#000'
         }}>
           <span>
-            {totals.isFullyDeferred 
-              ? 'المبلغ المدفوع اليوم (تأجيل كلي):' 
-              : totals.isPartiallyDeferred 
-                ? 'المبلغ المدفوع اليوم (سداد جزئي):' 
-                : 'الصافي المدفوع اليوم:'}
+            {isEn
+              ? (totals.isFullyDeferred
+                ? 'Paid Today (Deferred):'
+                : totals.isPartiallyDeferred
+                  ? 'Paid Today (Partial):'
+                  : 'Net Paid Today:')
+              : (totals.isFullyDeferred 
+                ? 'المبلغ المدفوع اليوم (تأجيل كلي):' 
+                : totals.isPartiallyDeferred 
+                  ? 'المبلغ المدفوع اليوم (سداد جزئي):' 
+                  : 'الصافي المدفوع اليوم:')}
           </span>
           <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>
-            {totals.actualPaid.toFixed(2)} {settings.currency}
+            {totals.actualPaid.toFixed(2)} {cur}
           </span>
         </div>
 
@@ -630,9 +679,9 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
             backgroundColor: '#f5f5f5',
             color: '#000'
           }}>
-            <span>المتبقي (آجل على ذمة العميل):</span>
+            <span>{isEn ? 'Remaining Balance:' : 'المتبقي (آجل على ذمة العميل):'}</span>
             <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }}>
-              {totals.remaining.toFixed(2)} {settings.currency}
+              {totals.remaining.toFixed(2)} {cur}
             </span>
           </div>
         )}
@@ -640,7 +689,7 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
         {/* تاريخ الاستحقاق إن وجد */}
         {totals.isDeferred && invoice.dueDate && (
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', color: '#000', marginTop: '2px', padding: '0 2px' }}>
-            <span>تاريخ استحقاق الآجل:</span>
+            <span>{isEn ? 'Due Date:' : 'تاريخ استحقاق الآجل:'}</span>
             <span style={{ fontFamily: 'monospace' }}>{invoice.dueDate.split('T')[0]}</span>
           </div>
         )}
@@ -649,12 +698,12 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
         {totals.isFullyDeferred ? (
           <div style={{ marginTop: '4px', paddingTop: '3px', borderTop: '1px solid #000', fontSize: '10px', color: '#000' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontWeight: 'bold' }}>
-              <span>طريقة السداد:</span>
-              <span>آجل بالكامل (ذمم عملاء)</span>
+              <span>{isEn ? 'Payment Method:' : 'طريقة السداد:'}</span>
+              <span>{isEn ? 'Fully Deferred' : 'آجل بالكامل (ذمم عملاء)'}</span>
             </div>
             {invoice.notes && (
               <div style={{ fontSize: '9px', marginTop: '1px', color: '#333' }}>
-                ملاحظات: {invoice.notes}
+                {isEn ? 'Notes: ' : 'ملاحظات: '}{invoice.notes}
               </div>
             )}
           </div>
@@ -663,30 +712,32 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
             {((invoice.paymentMethods && invoice.paymentMethods.length > 0) || totals.isPartiallyDeferred) && (
               <div style={{ marginTop: '4px', paddingTop: '3px', borderTop: '1px solid #000', fontSize: '10px', color: '#000' }}>
                 <div style={{ fontWeight: 'bold', marginBottom: '2px', color: '#000' }}>
-                  {totals.isPartiallyDeferred ? 'طريقة سداد الدفعة المسددة اليوم:' : 'طرق الدفع:'}
+                  {isEn
+                    ? (totals.isPartiallyDeferred ? 'Payment Method Today:' : 'Payment Methods:')
+                    : (totals.isPartiallyDeferred ? 'طريقة سداد الدفعة المسددة اليوم:' : 'طرق الدفع:')}
                 </div>
                 {invoice.paymentMethods && invoice.paymentMethods.length > 0 ? (
                   invoice.paymentMethods
                     .filter(pm => Number(pm.amount || 0) > 0)
                     .map((pm, idx) => {
                       const tName = pm.treasuryId === 'cashback'
-                        ? 'كاش باك'
+                        ? (isEn ? 'Cashback' : 'كاش باك')
                         : (pm.treasuryId === 'wasel_free'
-                          ? 'خدمات مجانية (واصل)'
+                          ? (isEn ? 'Complimentary' : 'خدمات مجانية (واصل)')
                           : (pm.treasuryId === 'remedy_free'
-                            ? 'إصلاح مجاني (ضمان)'
-                            : (settings.treasuries?.find(t => t.id === pm.treasuryId)?.name || (pm as any).paymentMethod || 'غير محدد')));
+                            ? (isEn ? 'Warranty Repair' : 'إصلاح مجاني (ضمان)')
+                            : (settings.treasuries?.find(t => t.id === pm.treasuryId)?.name || (pm as any).paymentMethod || (isEn ? 'Other' : 'غير محدد'))));
                       return (
                         <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontFamily: 'monospace', fontWeight: 'bold' }}>
                           <span>• {tName}:</span>
-                          <span>{Number(pm.amount || 0).toFixed(2)} {settings.currency}</span>
+                          <span>{Number(pm.amount || 0).toFixed(2)} {cur}</span>
                         </div>
                       );
                     })
                 ) : (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: '#000', fontFamily: 'monospace', fontWeight: 'bold' }}>
-                    <span>• {settings.treasuries?.find(t => t.id === invoice.treasuryId || t.id === invoice.paymentMethod)?.name || invoice.paymentMethod || 'كاش'}:</span>
-                    <span>{totals.actualPaid.toFixed(2)} {settings.currency}</span>
+                    <span>• {settings.treasuries?.find(t => t.id === invoice.treasuryId || t.id === invoice.paymentMethod)?.name || invoice.paymentMethod || (isEn ? 'Cash' : 'كاش')}:</span>
+                    <span>{totals.actualPaid.toFixed(2)} {cur}</span>
                   </div>
                 )}
               </div>
@@ -694,14 +745,14 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
           </>
         )}
 
-        {/* سجل دفعات سداد الفاتورة في حال وجود دفعات تاريخية */}
+        {/* سجل دفعات سداد الفاتورة */}
         {invoice.paymentsHistory && invoice.paymentsHistory.length > 1 && (
           <div style={{ marginTop: '4px', paddingTop: '3px', borderTop: '1px solid #000', fontSize: '9px', color: '#000' }}>
-            <div style={{ fontWeight: 'bold', marginBottom: '1px' }}>سجل دفعات سداد الفاتورة:</div>
+            <div style={{ fontWeight: 'bold', marginBottom: '1px' }}>{isEn ? 'Payment History:' : 'سجل دفعات سداد الفاتورة:'}</div>
             {invoice.paymentsHistory.map((pmt: any, idx: number) => (
               <div key={pmt.id || idx} style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'monospace' }}>
-                <span>• {pmt.paymentMethod || 'دفعة'} ({pmt.date?.split('T')[0] || ''}):</span>
-                <span>{Number(pmt.amount || 0).toFixed(2)} {settings.currency}</span>
+                <span>• {pmt.paymentMethod || (isEn ? 'Payment' : 'دفعة')} ({pmt.date?.split('T')[0] || ''}):</span>
+                <span>{Number(pmt.amount || 0).toFixed(2)} {cur}</span>
               </div>
             ))}
           </div>
@@ -715,22 +766,22 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
             <QRCodeSVG value={zatcaQrValue} size={75} level="M" />
           </div>
           <div style={{ fontSize: '9px', fontWeight: 'bold', color: '#000', marginTop: '2px' }}>
-            رمز الفاتورة الإلكترونية (ZATCA)
+            {isEn ? 'E-Invoice QR (ZATCA)' : 'رمز الفاتورة الإلكترونية (ZATCA)'}
           </div>
         </div>
       )}
 
       {/* 7. Footer: Appreciation, address, and phones */}
       <div style={{ textAlign: 'center', marginTop: '8px', paddingTop: '5px', borderTop: '1px solid #000', fontSize: '10px', fontWeight: 'bold', color: '#000' }}>
-        <p style={{ margin: '0 0 3px 0', color: '#000' }}>شكراً لزيارتكم!</p>
+        <p style={{ margin: '0 0 3px 0', color: '#000' }}>{isEn ? 'Thank you for visiting!' : 'شكراً لزيارتكم!'}</p>
         {cleanAddress && (
           <p style={{ fontSize: '9.5px', fontWeight: 'bold', margin: '2px 0', color: '#000', whiteSpace: 'normal', wordBreak: 'break-word' }}>
-            العنوان: {cleanAddress}
+            {isEn ? 'Address: ' : 'العنوان: '}{cleanAddress}
           </p>
         )}
         {contactPhones && (
           <p style={{ fontSize: '9.5px', fontWeight: 'bold', margin: '2px 0', color: '#000' }}>
-            جوال: <span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }} dir="ltr">{contactPhones}</span>
+            {isEn ? 'Phone: ' : 'جوال: '}<span style={{ fontFamily: 'monospace', fontWeight: 'bold', color: '#000' }} dir="ltr">{contactPhones}</span>
           </p>
         )}
       </div>

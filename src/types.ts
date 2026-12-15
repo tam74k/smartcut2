@@ -1129,6 +1129,7 @@ export interface AppSettings {
   treasuries: Treasury[];
   printerName: string;
   paperSize: '80mm' | '58mm' | 'a4';
+  invoiceLanguage?: 'ar' | 'en'; // لغة الفاتورة وإيصال الحجز وتذكرة الدور ورسالة واتساب (الافتراضي: عربي)
   printAutomatically: boolean;
   // Network / Kiosk Thermal Printer Settings (إعدادات طابعة الانتظار بالشبكة)
   thermalPrinterIp?: string; // عنوان IP الخاص بالطابعة أو الجهاز المتصل بها في الشبكة

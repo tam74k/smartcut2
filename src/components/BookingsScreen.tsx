@@ -27,14 +27,18 @@ import { BookingsImportModal } from './BookingsImportModal';
 import { EvolutionApiService } from '../services/evolutionApiService';
 import { MessageCircle, Send, Copy } from 'lucide-react';
 import { generateCode39Svg } from '../utils/printQueueSlip';
+import { getEnglishCurrencyCode } from './InvoiceReceiptCard';
 import { safeStorage } from '../utils/safeStorage';
 import { getSalonTimezone, getSalonNow } from '../utils/timezone';
 
 // Format time string (e.g. "14:30" or "09:00") into 12-hour format with AM/PM (ص / م)
-export function formatTo12Hour(timeStr?: string): string {
+export function formatTo12Hour(timeStr?: string, lang: 'ar' | 'en' = 'ar'): string {
   if (!timeStr) return '';
   const clean = timeStr.trim();
   if (clean.includes('ص') || clean.includes('م') || /am|pm/i.test(clean)) {
+    if (lang === 'en') {
+      return clean.replace(/ص/g, 'AM').replace(/م/g, 'PM');
+    }
     return clean;
   }
   const parts = clean.split(':');
@@ -42,7 +46,7 @@ export function formatTo12Hour(timeStr?: string): string {
     let hours = parseInt(parts[0], 10);
     const minutes = parts[1].padStart(2, '0').substring(0, 2);
     if (!isNaN(hours)) {
-      const ampm = hours >= 12 ? 'م' : 'ص';
+      const ampm = lang === 'en' ? (hours >= 12 ? 'PM' : 'AM') : (hours >= 12 ? 'م' : 'ص');
       const h12 = hours % 12 || 12;
       return `${h12.toString().padStart(2, '0')}:${minutes} ${ampm}`;
     }
@@ -278,6 +282,7 @@ export function BookingsScreen({
 
   // Excel Import Modal State
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [bookingReceiptLangOverride, setBookingReceiptLangOverride] = useState<'ar' | 'en' | null>(null);
   const [isSendingTomorrowWhatsApp, setIsSendingTomorrowWhatsApp] = useState(false);
   const [isSendingReminderWhatsApp, setIsSendingReminderWhatsApp] = useState(false);
   const [isResendingConfirmWhatsApp, setIsResendingConfirmWhatsApp] = useState(false);
@@ -2278,30 +2283,39 @@ export function BookingsScreen({
   };
 
   // Execute Physical Print of Booking Receipt to thermal printer
-  const executePrintBookingReceipt = (booking: Booking) => {
+  const executePrintBookingReceipt = (booking: Booking, langOverride?: 'ar' | 'en') => {
+    const effectiveLang: 'ar' | 'en' = langOverride || settings.invoiceLanguage || 'ar';
+    const isEn = effectiveLang === 'en';
+    const currencyDisplay = isEn ? getEnglishCurrencyCode(settings.currency) : settings.currency;
     const totals = calculateBookingTotals(booking);
     const totalAdv = totals.advances;
     const remainingAmt = totals.remaining;
-    const createdDateTimeStr = formatBookingCreatedAt(booking);
+    const rawCreatedDateTimeStr = formatBookingCreatedAt(booking);
+    const createdDateTimeStr = isEn ? rawCreatedDateTimeStr.replace(/ص/g, 'AM').replace(/م/g, 'PM') : rawCreatedDateTimeStr;
     const cleanAddress = getBookingCleanAddress(booking);
     const branchObj = branches?.find(b => b.id === (booking.branchId || activeBranchId));
     const phoneList = [branchObj?.phone, settings.phone].filter(Boolean) as string[];
     const uniquePhones = Array.from(new Set(phoneList.map(p => p.trim()))).join(' - ');
     const contactPhones = uniquePhones || settings.phone || '';
-    const salonTitle = settings.salonName || 'صالون سمارت كت';
+    const salonTitle = settings.salonName || (isEn ? 'Smart Cut Salon' : 'صالون سمارت كت');
     const barcodeCode = booking.id || 'B000000';
     const barcodeSvg = generateCode39Svg(barcodeCode, 20);
+    const rawLocation = booking.location || (isEn ? 'In-Salon' : 'داخل الصالون');
+    const displayLocation = isEn
+      ? (rawLocation === 'داخل الصالون' ? 'In-Salon' : rawLocation === 'منزلي' ? 'Home Service' : rawLocation)
+      : rawLocation;
+    const staffName = booking.createdByName || (booking as any).created_by_name || booking.createdBy || currentUser?.name || (currentUser as any)?.username || (isEn ? 'Staff' : 'الموظف');
 
     const printWindow = document.createElement('div');
     printWindow.id = 'print-booking-receipt';
     printWindow.className = 'hidden print:block fixed inset-0 bg-white z-[9999] p-2 text-black';
-    printWindow.dir = 'rtl';
+    printWindow.dir = isEn ? 'ltr' : 'rtl';
     printWindow.innerHTML = `
-      <div style="max-width: 280px; margin: 0 auto; font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: bold; line-height: 1.35; color: #000; text-align: right; direction: rtl;">
+      <div style="max-width: 280px; margin: 0 auto; font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: bold; line-height: 1.35; color: #000; text-align: ${isEn ? 'left' : 'right'}; direction: ${isEn ? 'ltr' : 'rtl'};">
         <div style="text-align: center; margin-bottom: 4px;">
           ${settings.logoUrl ? '<img src="' + sanitizeUrl(settings.logoUrl) + '" style="max-height: 40px; margin: 0 auto 3px; display: block;" />' : ''}
           <div style="font-size: 15px; font-weight: bold; margin: 0; color: #000;">${escapeHtml(salonTitle)}</div>
-          <div style="display: inline-block; border: 1.5px solid #000; padding: 1px 8px; font-size: 11px; font-weight: bold; margin-top: 3px; color: #000;">إيصال حجز مؤكد</div>
+          <div style="display: inline-block; border: 1.5px solid #000; padding: 1px 8px; font-size: 11px; font-weight: bold; margin-top: 3px; color: #000;">${isEn ? 'Confirmed Booking Receipt' : 'إيصال حجز مؤكد'}</div>
         </div>
 
         <!-- Barcode section -->
@@ -2317,29 +2331,29 @@ export function BookingsScreen({
         <!-- Info List on single lines without booking number -->
         <div style="border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 0; margin-bottom: 4px; font-size: 11px; font-weight: bold; color: #000; line-height: 1.45;">
           <div style="display: flex; justify-content: space-between; gap: 8px; white-space: nowrap;">
-            <span>التاريخ: <span style="font-weight: bold;">${escapeHtml(booking.date)}</span></span>
-            <span>الوقت: <span style="font-weight: bold;">${escapeHtml(formatTo12Hour(booking.time))}</span></span>
+            <span>${isEn ? 'Date:' : 'التاريخ:'} <span style="font-weight: bold;">${escapeHtml(booking.date)}</span></span>
+            <span>${isEn ? 'Time:' : 'الوقت:'} <span style="font-weight: bold;">${escapeHtml(formatTo12Hour(booking.time, effectiveLang))}</span></span>
           </div>
           <div style="display: flex; justify-content: space-between; gap: 8px; white-space: nowrap;">
-            <span style="overflow: hidden; text-overflow: ellipsis;">العميل: <span style="font-weight: bold;">${escapeHtml(booking.clientName)}</span></span>
-            <span>المكان: <span style="font-weight: bold;">${escapeHtml(booking.location || 'داخل الصالون')}</span></span>
+            <span style="overflow: hidden; text-overflow: ellipsis;">${isEn ? 'Client:' : 'العميل:'} <span style="font-weight: bold;">${escapeHtml(booking.clientName)}</span></span>
+            <span>${isEn ? 'Location:' : 'المكان:'} <span style="font-weight: bold;">${escapeHtml(displayLocation)}</span></span>
           </div>
           ${(booking.phone || booking.clientPhone) ? `
           <div style="display: flex; justify-content: space-between; gap: 8px; white-space: nowrap;">
-            <span>جوال العميل: <span style="font-family: monospace; font-weight: bold;" dir="ltr">${escapeHtml(booking.phone || booking.clientPhone || '')}</span></span>
+            <span>${isEn ? 'Phone:' : 'جوال العميل:'} <span style="font-family: monospace; font-weight: bold;" dir="ltr">${escapeHtml(booking.phone || booking.clientPhone || '')}</span></span>
           </div>
           ` : ''}
           <div style="display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; border-top: 1px solid #000; margin-top: 2px; padding-top: 2px;">
-            <span>منفذ العملية (الموظف):</span>
-            <span style="font-weight: bold;">${escapeHtml(booking.createdByName || (booking as any).created_by_name || booking.createdBy || currentUser?.name || (currentUser as any)?.username || 'الموظف')}</span>
+            <span>${isEn ? 'Created By:' : 'منفذ العملية (الموظف):'}</span>
+            <span style="font-weight: bold;">${escapeHtml(staffName)}</span>
           </div>
         </div>
 
         <!-- Services & Products on single lines -->
         <div style="margin-bottom: 4px; font-size: 11px; font-weight: bold; color: #000;">
           <div style="display: flex; justify-content: space-between; border-bottom: 1.5px solid #000; padding-bottom: 2px; margin-bottom: 2px; font-weight: bold; color: #000;">
-            <span>البند (خدمة / منتج)</span>
-            <span>السعر</span>
+            <span>${isEn ? 'Item (Service / Product)' : 'البند (خدمة / منتج)'}</span>
+            <span>${isEn ? 'Price' : 'السعر'}</span>
           </div>
           ${booking.services.map(s => {
             const isProd = s.type === 'product';
@@ -2351,11 +2365,11 @@ export function BookingsScreen({
                 <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                   <span style="font-weight: bold;">${escapeHtml(s.serviceName)}</span>
                   ${qty > 1 ? `<span style="font-weight: bold;"> (×${qty})</span>` : ''}
-                  ${isProd ? '<span style="font-size: 9px; font-weight: bold; border: 1px solid #000; padding: 0 2px; margin-right: 2px;">منتج</span>' : ''}
-                  ${lineDisc > 0 ? `<span style="font-size: 9px; font-weight: bold; margin-right: 2px;">[خصم: -${lineDisc.toFixed(2)}]</span>` : ''}
+                  ${isProd ? `<span style="font-size: 9px; font-weight: bold; border: 1px solid #000; padding: 0 2px; ${isEn ? 'margin-left' : 'margin-right'}: 2px;">${isEn ? 'Product' : 'منتج'}</span>` : ''}
+                  ${lineDisc > 0 ? `<span style="font-size: 9px; font-weight: bold; ${isEn ? 'margin-left' : 'margin-right'}: 2px;">[${isEn ? 'Disc' : 'خصم'}: -${lineDisc.toFixed(2)}]</span>` : ''}
                 </div>
-                <div style="font-family: monospace; font-weight: bold; text-align: left; flex-shrink: 0; color: #000;">
-                  ${lineFinal.toFixed(2)} ${escapeHtml(settings.currency)}
+                <div style="font-family: monospace; font-weight: bold; text-align: ${isEn ? 'right' : 'left'}; flex-shrink: 0; color: #000;">
+                  ${lineFinal.toFixed(2)} ${escapeHtml(currencyDisplay)}
                 </div>
               </div>
             `;
@@ -2366,45 +2380,45 @@ export function BookingsScreen({
         <div style="border-top: 1px solid #000; padding-top: 3px; margin-bottom: 4px; font-size: 11px; font-weight: bold; color: #000; line-height: 1.4;">
           ${totals.totalDiscounts > 0 ? `
             <div style="display: flex; justify-content: space-between; white-space: nowrap; margin-bottom: 1px; font-weight: bold; color: #000;">
-              <span>إجمالي البنود:</span>
-              <span style="font-family: monospace; font-weight: bold;">${totals.grossServices.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+              <span>${isEn ? 'Items Subtotal:' : 'إجمالي البنود:'}</span>
+              <span style="font-family: monospace; font-weight: bold;">${totals.grossServices.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
             </div>
           ` : ''}
 
           ${totals.lineDiscounts > 0 ? `
             <div style="display: flex; justify-content: space-between; white-space: nowrap; margin-bottom: 1px; font-weight: bold; color: #000;">
-              <span>خصم البنود:</span>
-              <span style="font-family: monospace; font-weight: bold;">-${totals.lineDiscounts.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+              <span>${isEn ? 'Items Discount:' : 'خصم البنود:'}</span>
+              <span style="font-family: monospace; font-weight: bold;">-${totals.lineDiscounts.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
             </div>
           ` : ''}
 
           ${totals.generalDiscount > 0 ? `
             <div style="display: flex; justify-content: space-between; white-space: nowrap; margin-bottom: 1px; font-weight: bold; color: #000;">
-              <span>خصم الحجز (${booking.discountType === 'percentage' ? (booking.discountValue || 0) + '%' : 'مبلغ'}):</span>
-              <span style="font-family: monospace; font-weight: bold;">-${totals.generalDiscount.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+              <span>${isEn ? `Booking Discount (${booking.discountType === 'percentage' ? (booking.discountValue || 0) + '%' : 'Fixed'}):` : `خصم الحجز (${booking.discountType === 'percentage' ? (booking.discountValue || 0) + '%' : 'مبلغ'}):`}</span>
+              <span style="font-family: monospace; font-weight: bold;">-${totals.generalDiscount.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
             </div>
           ` : ''}
 
           <div style="display: flex; justify-content: space-between; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 2px 0; margin: 2px 0; white-space: nowrap; font-size: 11px; font-weight: bold; color: #000;">
-            <span>الصافي الإجمالي:</span>
-            <span style="font-family: monospace; font-weight: bold;">${totals.netTotal.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+            <span>${isEn ? 'Net Total:' : 'الصافي الإجمالي:'}</span>
+            <span style="font-family: monospace; font-weight: bold;">${totals.netTotal.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
           </div>
 
           ${totalAdv > 0 ? `
             <div style="display: flex; justify-content: space-between; white-space: nowrap; margin-bottom: 1px; font-weight: bold; color: #000;">
-              <span>المدفوع مقدماً:</span>
-              <span style="font-family: monospace; font-weight: bold;">-${totalAdv.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+              <span>${isEn ? 'Advance Paid:' : 'المدفوع مقدماً:'}</span>
+              <span style="font-family: monospace; font-weight: bold;">-${totalAdv.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
             </div>
             <div style="display: flex; justify-content: space-between; border-top: 1.5px solid #000; padding-top: 2px; margin-top: 2px; white-space: nowrap; font-size: 11px; font-weight: bold; color: #000;">
-              <span>المتبقي للتحصيل:</span>
-              <span style="font-family: monospace; font-weight: bold;">${remainingAmt.toFixed(2)} ${escapeHtml(settings.currency)}</span>
+              <span>${isEn ? 'Remaining Balance:' : 'المتبقي للتحصيل:'}</span>
+              <span style="font-family: monospace; font-weight: bold;">${remainingAmt.toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
             </div>
             <div style="margin-top: 3px; font-size: 10px; font-weight: bold; border: 1px solid #000; padding: 2px 4px; color: #000;">
-              <span style="display: block; margin-bottom: 1px; font-weight: bold;">تفاصيل الدفعات المقدمة:</span>
+              <span style="display: block; margin-bottom: 1px; font-weight: bold;">${isEn ? 'Advance Payment Details:' : 'تفاصيل الدفعات المقدمة:'}</span>
               ${(booking.advancePayments || []).map((adv, i) => `
                 <div style="display: flex; justify-content: space-between; white-space: nowrap; font-family: monospace; font-weight: bold; color: #000;">
-                  <span>• دفعة ${i+1} (${escapeHtml(adv.treasuryName || 'نقداً')}):</span>
-                  <span>${Number(adv.amount || 0).toFixed(2)} ${escapeHtml(settings.currency)}</span>
+                  <span>• ${isEn ? `Payment ${i + 1}` : `دفعة ${i + 1}`} (${escapeHtml(adv.treasuryName || (isEn ? 'Cash' : 'نقداً'))}):</span>
+                  <span>${Number(adv.amount || 0).toFixed(2)} ${escapeHtml(currencyDisplay)}</span>
                 </div>
               `).join('')}
             </div>
@@ -2413,7 +2427,7 @@ export function BookingsScreen({
 
         <!-- Creation date & time on single line -->
         <div style="display: flex; justify-content: space-between; border-top: 1px solid #000; padding-top: 2px; margin-top: 3px; font-size: 10px; font-weight: bold; color: #000; white-space: nowrap;">
-          <span>تاريخ ووقت إنشاء الحجز:</span>
+          <span>${isEn ? 'Created At:' : 'تاريخ ووقت إنشاء الحجز:'}</span>
           <span style="font-family: monospace; font-weight: bold;">${createdDateTimeStr}</span>
         </div>
 
@@ -2427,12 +2441,12 @@ export function BookingsScreen({
           <div style="margin-top: 4px; padding-top: 3px; border-top: 1px solid #000; text-align: center; font-size: 10px; font-weight: bold; line-height: 1.35; color: #000;">
             ${cleanAddress ? `
               <div style="white-space: normal; word-break: break-word; font-weight: bold; color: #000; margin-bottom: 2px;">
-                العنوان: ${escapeHtml(cleanAddress)}
+                ${isEn ? 'Address:' : 'العنوان:'} ${escapeHtml(cleanAddress)}
               </div>
             ` : ''}
             ${contactPhones ? `
               <div style="white-space: normal; word-break: break-word; font-weight: bold; color: #000;">
-                <span>أرقام الاتصال: </span>
+                <span>${isEn ? 'Contact: ' : 'أرقام الاتصال: '}</span>
                 <span style="font-family: monospace; font-weight: bold;">${escapeHtml(contactPhones)}</span>
               </div>
             ` : ''}
@@ -2449,6 +2463,7 @@ export function BookingsScreen({
 
   // Open Booking Receipt Print Preview (تظهر معاينة المطبوع أولاً في كل أزرار الطباعة)
   const printBooking = (booking: Booking) => {
+    setBookingReceiptLangOverride(null);
     setPreviewBooking(booking);
   };
 
@@ -7679,47 +7694,77 @@ export function BookingsScreen({
       {/* BOOKING RECEIPT PRINT PREVIEW MODAL (معاينة إيصال الحجز) */}
       {/* ========================================================================= */}
       {previewBooking && (() => {
+        const effectiveLang: 'ar' | 'en' = bookingReceiptLangOverride || settings.invoiceLanguage || 'ar';
+        const isEn = effectiveLang === 'en';
+        const currencyDisplay = isEn ? getEnglishCurrencyCode(settings.currency) : settings.currency;
         const totals = calculateBookingTotals(previewBooking);
         const totalAdv = totals.advances;
         const remainingAmt = totals.remaining;
-        const createdDateTimeStr = formatBookingCreatedAt(previewBooking);
+        const rawCreatedDateTimeStr = formatBookingCreatedAt(previewBooking);
+        const createdDateTimeStr = isEn ? rawCreatedDateTimeStr.replace(/ص/g, 'AM').replace(/م/g, 'PM') : rawCreatedDateTimeStr;
         const cleanAddress = getBookingCleanAddress(previewBooking);
         const branchObj = branches?.find(b => b.id === (previewBooking.branchId || activeBranchId));
         const phoneList = [branchObj?.phone, settings.phone].filter(Boolean) as string[];
         const uniquePhones = Array.from(new Set(phoneList.map(p => p.trim()))).join(' - ');
         const contactPhones = uniquePhones || settings.phone || '';
-        const salonTitle = settings.salonName || 'صالون سمارت كت';
+        const salonTitle = settings.salonName || (isEn ? 'Smart Cut Salon' : 'صالون سمارت كت');
         const barcodeCode = previewBooking.id || 'B000000';
         const barcodeSvg = generateCode39Svg(barcodeCode, 20);
+        const rawLocation = previewBooking.location || (isEn ? 'In-Salon' : 'داخل الصالون');
+        const displayLocation = isEn
+          ? (rawLocation === 'داخل الصالون' ? 'In-Salon' : rawLocation === 'منزلي' ? 'Home Service' : rawLocation)
+          : rawLocation;
+        const staffName = previewBooking.createdByName || (previewBooking as any).created_by_name || previewBooking.createdBy || currentUser?.name || (currentUser as any)?.username || (isEn ? 'Staff' : 'الموظف');
 
         return (
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[60] p-4 animate-in fade-in duration-150">
             <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92vh]" dir="rtl">
               {/* Header */}
-              <div className="flex justify-between items-center p-4 px-5 border-b border-slate-100 bg-slate-50/70">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+              <div className="flex justify-between items-center p-4 px-5 border-b border-slate-100 bg-slate-50/70 gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold shrink-0">
                     <Printer size={18} />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="text-sm font-black text-slate-900">معاينة إيصال الحجز</h3>
-                    <p className="text-[11px] text-slate-500 font-mono">
+                    <p className="text-[11px] text-slate-500 font-mono truncate">
                       {previewBooking.id} • {previewBooking.clientName}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewBooking(null)}
-                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer transition-colors"
-                >
-                  <X size={14} />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setBookingReceiptLangOverride('ar')}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${!isEn ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                    >
+                      عربي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBookingReceiptLangOverride('en')}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${isEn ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                    >
+                      EN
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewBooking(null)}
+                    className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer transition-colors"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
               </div>
 
               {/* Body: Thermal Paper Style */}
               <div className="p-3 sm:p-5 bg-slate-100/90 overflow-y-auto flex justify-center">
-                <div className="bg-white p-3.5 rounded-xl shadow-xs border border-black w-full max-w-[300px] text-black font-sans space-y-1 text-[11px] font-bold select-text">
+                <div
+                  dir={isEn ? 'ltr' : 'rtl'}
+                  className={`bg-white p-3.5 rounded-xl shadow-xs border border-black w-full max-w-[300px] text-black font-sans space-y-1 text-[11px] font-bold select-text ${isEn ? 'text-left' : 'text-right'}`}
+                >
                   {/* Salon Header */}
                   <div className="text-center space-y-0.5">
                     {settings.logoUrl && (
@@ -7727,7 +7772,7 @@ export function BookingsScreen({
                     )}
                     <h2 className="text-base font-bold text-black">{salonTitle}</h2>
                     <div className="inline-block border border-black px-2 py-0.5 font-bold text-[11px] text-black mt-0.5">
-                      إيصال حجز مؤكد
+                      {isEn ? 'Confirmed Booking Receipt' : 'إيصال حجز مؤكد'}
                     </div>
                   </div>
 
@@ -7742,29 +7787,29 @@ export function BookingsScreen({
                   {/* Info list on single lines without booking number */}
                   <div className="space-y-0.5 text-[11px] font-bold text-black border-y border-solid border-black py-1 leading-tight">
                     <div className="flex justify-between gap-2 whitespace-nowrap">
-                      <span>التاريخ: {previewBooking.date}</span>
-                      <span>الوقت: {formatTo12Hour(previewBooking.time)}</span>
+                      <span>{isEn ? 'Date:' : 'التاريخ:'} {previewBooking.date}</span>
+                      <span>{isEn ? 'Time:' : 'الوقت:'} {formatTo12Hour(previewBooking.time, effectiveLang)}</span>
                     </div>
                     <div className="flex justify-between gap-2 whitespace-nowrap">
-                      <span className="truncate">العميل: {previewBooking.clientName}</span>
-                      <span>المكان: {previewBooking.location || 'داخل الصالون'}</span>
+                      <span className="truncate">{isEn ? 'Client:' : 'العميل:'} {previewBooking.clientName}</span>
+                      <span>{isEn ? 'Location:' : 'المكان:'} {displayLocation}</span>
                     </div>
                     {(previewBooking.phone || previewBooking.clientPhone) && (
                       <div className="flex justify-between gap-2 whitespace-nowrap">
-                        <span>جوال العميل: <span className="font-mono font-bold" dir="ltr">{previewBooking.phone || previewBooking.clientPhone}</span></span>
+                        <span>{isEn ? 'Phone:' : 'جوال العميل:'} <span className="font-mono font-bold" dir="ltr">{previewBooking.phone || previewBooking.clientPhone}</span></span>
                       </div>
                     )}
                     <div className="flex justify-between gap-2 whitespace-nowrap border-t border-solid border-black pt-0.5 mt-0.5">
-                      <span>منفذ العملية (الموظف):</span>
-                      <span className="font-bold">{previewBooking.createdByName || (previewBooking as any).created_by_name || previewBooking.createdBy || currentUser?.name || (currentUser as any)?.username || 'الموظف'}</span>
+                      <span>{isEn ? 'Created By:' : 'منفذ العملية (الموظف):'}</span>
+                      <span className="font-bold">{staffName}</span>
                     </div>
                   </div>
 
                   {/* Services & Products Table */}
                   <div className="space-y-0.5 text-[11px] font-bold text-black">
                     <div className="border-b border-black pb-0.5 flex justify-between font-bold text-black">
-                      <span>البند (خدمة / منتج)</span>
-                      <span>السعر</span>
+                      <span>{isEn ? 'Item (Service / Product)' : 'البند (خدمة / منتج)'}</span>
+                      <span>{isEn ? 'Price' : 'السعر'}</span>
                     </div>
                     <div className="divide-y divide-solid divide-black">
                       {previewBooking.services?.map(s => {
@@ -7778,18 +7823,18 @@ export function BookingsScreen({
                               <span>{s.serviceName}</span>
                               {qty > 1 && <span> (×{qty})</span>}
                               {isProd && (
-                                <span className="text-[9px] border border-black px-1 py-0 mr-1 font-bold">
-                                  منتج
+                                <span className={`text-[9px] border border-black px-1 py-0 font-bold ${isEn ? 'ml-1' : 'mr-1'}`}>
+                                  {isEn ? 'Product' : 'منتج'}
                                 </span>
                               )}
                               {lineDisc > 0 && (
-                                <span className="text-[9px] mr-1 font-bold">
-                                  [خصم: -${lineDisc.toFixed(2)}]
+                                <span className={`text-[9px] font-bold ${isEn ? 'ml-1' : 'mr-1'}`}>
+                                  [{isEn ? 'Disc' : 'خصم'}: -{lineDisc.toFixed(2)}]
                                 </span>
                               )}
                             </div>
-                            <div className="text-left font-mono flex-shrink-0 text-black font-bold">
-                              {lineFinal.toFixed(2)} {settings.currency}
+                            <div className={`${isEn ? 'text-right' : 'text-left'} font-mono flex-shrink-0 text-black font-bold`}>
+                              {lineFinal.toFixed(2)} {currencyDisplay}
                             </div>
                           </div>
                         );
@@ -7801,43 +7846,43 @@ export function BookingsScreen({
                   <div className="border-t border-solid border-black pt-1 space-y-0.5 text-[11px] font-bold text-black leading-tight">
                     {totals.totalDiscounts > 0 && (
                       <div className="flex justify-between whitespace-nowrap">
-                        <span>إجمالي البنود:</span>
-                        <span className="font-mono font-bold">{totals.grossServices.toFixed(2)} {settings.currency}</span>
+                        <span>{isEn ? 'Items Subtotal:' : 'إجمالي البنود:'}</span>
+                        <span className="font-mono font-bold">{totals.grossServices.toFixed(2)} {currencyDisplay}</span>
                       </div>
                     )}
                     {totals.lineDiscounts > 0 && (
                       <div className="flex justify-between whitespace-nowrap">
-                        <span>خصم البنود:</span>
-                        <span className="font-mono font-bold">-{totals.lineDiscounts.toFixed(2)} {settings.currency}</span>
+                        <span>{isEn ? 'Items Discount:' : 'خصم البنود:'}</span>
+                        <span className="font-mono font-bold">-{totals.lineDiscounts.toFixed(2)} {currencyDisplay}</span>
                       </div>
                     )}
                     {totals.generalDiscount > 0 && (
                       <div className="flex justify-between whitespace-nowrap">
-                        <span>خصم الحجز ({previewBooking.discountType === 'percentage' ? (previewBooking.discountValue || 0) + '%' : 'مبلغ'}):</span>
-                        <span className="font-mono font-bold">-{totals.generalDiscount.toFixed(2)} {settings.currency}</span>
+                        <span>{isEn ? `Booking Discount (${previewBooking.discountType === 'percentage' ? (previewBooking.discountValue || 0) + '%' : 'Fixed'}):` : `خصم الحجز (${previewBooking.discountType === 'percentage' ? (previewBooking.discountValue || 0) + '%' : 'مبلغ'}):`}</span>
+                        <span className="font-mono font-bold">-{totals.generalDiscount.toFixed(2)} {currencyDisplay}</span>
                       </div>
                     )}
                     <div className="flex justify-between font-bold text-black border-y border-solid border-black py-0.5 whitespace-nowrap">
-                      <span>الصافي الإجمالي:</span>
-                      <span className="font-mono font-bold">{totals.netTotal.toFixed(2)} {settings.currency}</span>
+                      <span>{isEn ? 'Net Total:' : 'الصافي الإجمالي:'}</span>
+                      <span className="font-mono font-bold">{totals.netTotal.toFixed(2)} {currencyDisplay}</span>
                     </div>
 
                     {totalAdv > 0 && (
                       <div className="space-y-0.5 pt-0.5">
                         <div className="flex justify-between whitespace-nowrap">
-                          <span>المدفوع مقدماً:</span>
-                          <span className="font-mono font-bold">-{totalAdv.toFixed(2)} {settings.currency}</span>
+                          <span>{isEn ? 'Advance Paid:' : 'المدفوع مقدماً:'}</span>
+                          <span className="font-mono font-bold">-{totalAdv.toFixed(2)} {currencyDisplay}</span>
                         </div>
                         <div className="flex justify-between font-bold text-black border-t border-black pt-0.5 whitespace-nowrap">
-                          <span>المتبقي للتحصيل:</span>
-                          <span className="font-mono font-bold">{remainingAmt.toFixed(2)} {settings.currency}</span>
+                          <span>{isEn ? 'Remaining Balance:' : 'المتبقي للتحصيل:'}</span>
+                          <span className="font-mono font-bold">{remainingAmt.toFixed(2)} {currencyDisplay}</span>
                         </div>
                         <div className="p-1 rounded-sm text-[10px] space-y-0.5 mt-0.5 border border-black text-black font-bold">
-                          <span className="block mb-0.5">تفاصيل الدفعات المقدمة:</span>
+                          <span className="block mb-0.5">{isEn ? 'Advance Payment Details:' : 'تفاصيل الدفعات المقدمة:'}</span>
                           {(previewBooking.advancePayments || []).map((adv, i) => (
                             <div key={adv.id || i} className="flex justify-between whitespace-nowrap font-mono text-black font-bold">
-                              <span>• دفعة {i + 1} ({adv.treasuryName || 'نقداً'}):</span>
-                              <span>{Number(adv.amount || 0).toFixed(2)} {settings.currency}</span>
+                              <span>• {isEn ? `Payment ${i + 1}` : `دفعة ${i + 1}`} ({adv.treasuryName || (isEn ? 'Cash' : 'نقداً')}):</span>
+                              <span>{Number(adv.amount || 0).toFixed(2)} {currencyDisplay}</span>
                             </div>
                           ))}
                         </div>
@@ -7847,7 +7892,7 @@ export function BookingsScreen({
 
                   {/* Creation date & time on single line */}
                   <div className="flex justify-between border-t border-solid border-black pt-1 mt-1 text-[10px] font-bold text-black whitespace-nowrap">
-                    <span>تاريخ ووقت إنشاء الحجز:</span>
+                    <span>{isEn ? 'Created At:' : 'تاريخ ووقت إنشاء الحجز:'}</span>
                     <span className="font-mono font-bold">{createdDateTimeStr}</span>
                   </div>
 
@@ -7863,12 +7908,12 @@ export function BookingsScreen({
                     <div className="pt-1.5 border-t border-solid border-black text-center text-[10px] font-bold text-black space-y-0.5">
                       {cleanAddress && (
                         <div className="leading-tight break-words whitespace-normal font-bold text-black">
-                          العنوان: {cleanAddress}
+                          {isEn ? 'Address:' : 'العنوان:'} {cleanAddress}
                         </div>
                       )}
                       {contactPhones && (
                         <div className="leading-tight font-bold text-black">
-                          <span>أرقام الاتصال: </span>
+                          <span>{isEn ? 'Contact: ' : 'أرقام الاتصال: '}</span>
                           <span className="font-mono font-bold">{contactPhones}</span>
                         </div>
                       )}
@@ -7888,7 +7933,7 @@ export function BookingsScreen({
                 </button>
                 <button
                   type="button"
-                  onClick={() => executePrintBookingReceipt(previewBooking)}
+                  onClick={() => executePrintBookingReceipt(previewBooking, effectiveLang)}
                   className="flex-1 py-2.5 px-4 rounded-xl text-xs font-black text-white bg-indigo-600 hover:bg-indigo-700 shadow-md cursor-pointer flex items-center justify-center gap-2 transition-all"
                 >
                   <Printer size={15} />

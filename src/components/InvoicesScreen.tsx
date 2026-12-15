@@ -834,6 +834,9 @@ export function InvoicesScreen({
 
   // Multi-select state for Excel export
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  // Quick print language override (AR / EN)
+  const [printLangOverride, setPrintLangOverride] = useState<'ar' | 'en' | null>(null);
+  const effectivePrintLang: 'ar' | 'en' = printLangOverride || settings.invoiceLanguage || 'ar';
 
   // Keep only IDs that still exist in filteredInvoices
   const activeSelectedIds = useMemo(() => {
@@ -1218,7 +1221,24 @@ export function InvoicesScreen({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 text-[11px] font-bold" title="لغة طباعة الفواتير">
+              <span className="text-slate-500 px-1.5 text-[10px]">لغة الطباعة:</span>
+              <button
+                type="button"
+                onClick={() => setPrintLangOverride('ar')}
+                className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${effectivePrintLang === 'ar' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                عربي
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintLangOverride('en')}
+                className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${effectivePrintLang === 'en' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                EN
+              </button>
+            </div>
             {activeSelectedIds.length > 0 && (
               <div className="flex items-center gap-1.5 bg-teal-50 border border-teal-200 text-teal-800 px-2.5 py-1 rounded-lg text-[11px] font-bold">
                 <span>تم تحديد: <strong className="font-mono">{activeSelectedIds.length}</strong> فاتورة</span>
@@ -1579,6 +1599,7 @@ export function InvoicesScreen({
                         branches={branches}
                         activeBranchId={activeBranchId}
                         currentUser={currentUser}
+                        language={effectivePrintLang}
                       />
                     </div>
 

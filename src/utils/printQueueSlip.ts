@@ -14,6 +14,7 @@ export interface QueueSlipData {
   source?: 'kiosk' | 'booking' | 'pos';
   dateStr?: string;
   timeStr?: string;
+  language?: 'ar' | 'en';
 }
 
 /**
@@ -77,6 +78,21 @@ export function generateCode39Svg(text: string | number | null | undefined, heig
  */
 export function printQueueSlipDirect(data: QueueSlipData): void {
   try {
+    let effectiveLang: 'ar' | 'en' = data.language || 'ar';
+    if (!data.language && typeof window !== 'undefined') {
+      try {
+        const rawSettings = window.localStorage.getItem('smartcut_settings');
+        if (rawSettings) {
+          const parsed = JSON.parse(rawSettings);
+          if (parsed?.invoiceLanguage === 'en') {
+            effectiveLang = 'en';
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const isEn = effectiveLang === 'en';
     const now = new Date();
     
     // Clean formatted Date (YYYY/MM/DD)
@@ -85,12 +101,13 @@ export function printQueueSlipDirect(data: QueueSlipData): void {
     const day = String(now.getDate()).padStart(2, '0');
     const dateStr = data.dateStr || `${year}/${month}/${day}`;
 
-    // Clean formatted Time (12h format with ص / م)
+    // Clean formatted Time (12h format with ص / م or AM / PM)
     const hours24 = now.getHours();
     const mins = String(now.getMinutes()).padStart(2, '0');
-    const ampm = hours24 >= 12 ? 'م' : 'ص';
+    const ampm = isEn ? (hours24 >= 12 ? 'PM' : 'AM') : (hours24 >= 12 ? 'م' : 'ص');
     const hours12 = hours24 % 12 || 12;
-    const timeStr = data.timeStr || `${hours12}:${mins} ${ampm}`;
+    const rawTimeStr = data.timeStr || `${hours12}:${mins} ${ampm}`;
+    const timeStr = isEn ? rawTimeStr.replace(/ص/g, 'AM').replace(/م/g, 'PM') : rawTimeStr;
 
     const barcodeSvg = generateCode39Svg(data.phone || '0000000000', 24);
 
@@ -121,17 +138,17 @@ export function printQueueSlipDirect(data: QueueSlipData): void {
       : '';
 
     const branchHtml = data.branchName 
-      ? `<div style="font-size: 8px; color: #444; margin-top: 1px;">الفرع: ${data.branchName}</div>` 
+      ? `<div style="font-size: 8px; color: #444; margin-top: 1px;">${isEn ? 'Branch:' : 'الفرع:'} ${data.branchName}</div>` 
       : '';
 
-    const clientDisplayName = data.clientName || 'عميل';
+    const clientDisplayName = data.clientName || (isEn ? 'Walk-in Client' : 'عميل');
     const clientPhone = data.phone || '';
 
     const htmlContent = `<!DOCTYPE html>
-<html dir="rtl" lang="ar">
+<html dir="${isEn ? 'ltr' : 'rtl'}" lang="${isEn ? 'en' : 'ar'}">
 <head>
   <meta charset="utf-8">
-  <title>تذكرة انتظار #${data.queueNumber}</title>
+  <title>${isEn ? `Queue Ticket #${data.queueNumber}` : `تذكرة انتظار #${data.queueNumber}`}</title>
   <style>
     @page {
       size: 80mm auto;
@@ -229,24 +246,26 @@ export function printQueueSlipDirect(data: QueueSlipData): void {
 <body>
   <div class="slip">
     ${logoHtml}
-    <div class="salon-name">${data.salonName || 'صالون الحلاقة'}</div>
+    <div class="salon-name">${data.salonName || (isEn ? 'Barber Salon' : 'صالون الحلاقة')}</div>
     ${branchHtml}
     
     <div class="divider"></div>
     
     <div class="meta-line">
-      <span>التاريخ: ${dateStr}</span>
-      <span>الوقت: ${timeStr}</span>
+      <span>${isEn ? 'Date:' : 'التاريخ:'} ${dateStr}</span>
+      <span>${isEn ? 'Time:' : 'الوقت:'} ${timeStr}</span>
     </div>
 
     <div class="client-name">
-      العميل: ${clientDisplayName}
+      ${isEn ? 'Client:' : 'العميل:'} ${clientDisplayName}
     </div>
 
     ${(() => {
       const isBooking = data.source === 'booking' || (typeof data.queueNumber === 'string' && data.queueNumber.startsWith('B-'));
       const displayNum = data.displayQueueNumber || (isBooking ? (data.queueNumber.toString().startsWith('B-') ? data.queueNumber : `B-${data.queueNumber}`) : `#${data.queueNumber}`);
-      const titleText = isBooking ? 'رقم دور الحجز المسبق' : 'رقم الدور الخاص بك';
+      const titleText = isEn
+        ? (isBooking ? 'Booking Queue Number' : 'Your Queue Number')
+        : (isBooking ? 'رقم دور الحجز المسبق' : 'رقم الدور الخاص بك');
       return `
         <div class="queue-container">
           <div class="queue-title">${titleText}</div>
@@ -261,7 +280,7 @@ export function printQueueSlipDirect(data: QueueSlipData): void {
     </div>
 
     <div class="footer-text">
-      شكراً لزيارتكم • يرجى الانتظار لحين المناداة
+      ${isEn ? 'Thank you for visiting • Please wait until called' : 'شكراً لزيارتكم • يرجى الانتظار لحين المناداة'}
     </div>
   </div>
 </body>
