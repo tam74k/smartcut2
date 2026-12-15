@@ -357,13 +357,11 @@ export function generateInvoiceReceiptHtml(
         ${itemsList.map((it: any) => {
           const qty = Math.max(1, Number(it?.quantity) || 1);
           const price = (Number(it?.price) || 0) * qty;
-          const employeeName = it?.employeeName || it?.barberName;
           return `
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 3px 0; border-bottom: 1px dashed #ccc; gap: 6px;">
               <div>
                 <span>${escapeHtml(it?.serviceName || it?.name || (isEn ? 'Item' : 'بند'))}</span>
                 ${qty > 1 ? `<span> (×${qty})</span>` : ''}
-                ${employeeName ? `<span style="font-size: 9px; color: #555; display: block;">[${isEn ? 'Staff:' : 'الموظف:'} ${escapeHtml(employeeName)}]</span>` : ''}
               </div>
               <div style="font-family: monospace; white-space: nowrap;">
                 ${price.toFixed(2)} ${escapeHtml(currency)}

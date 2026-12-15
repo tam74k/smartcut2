@@ -547,11 +547,6 @@ export const InvoiceReceiptCard: React.FC<InvoiceReceiptCardProps> = ({
                       </span>
                     )}
                   </div>
-                  {item.technicianName && (
-                    <div style={{ fontSize: '9.5px', color: '#000', fontWeight: 'bold', marginTop: '1px' }}>
-                      {isEn ? 'By: ' : 'بواسطة: '}{item.technicianName}
-                    </div>
-                  )}
                   {lineDisc > 0 && (
                     <div style={{ fontSize: '9px', color: '#000', fontWeight: 'bold' }}>
                       {isEn ? 'Discount: ' : 'خصم: '}-{lineDisc.toFixed(2)}
