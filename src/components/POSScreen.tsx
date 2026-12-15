@@ -448,6 +448,10 @@ export function POSScreen({
   // Tips and Received Amount in Payment Modal
   const [receivedAmount, setReceivedAmount] = useState<number | ''>('');
   const [tipEmployeeId, setTipEmployeeId] = useState<string>('');
+  const [hasCashTip, setHasCashTip] = useState<boolean>(false);
+  const [cashTipAmount, setCashTipAmount] = useState<number | ''>('');
+  const [tipSplits, setTipSplits] = useState<Record<string, { selected: boolean; amount: string }>>({});
+  const [extraTipEmployeeIds, setExtraTipEmployeeIds] = useState<string[]>([]);
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const isSubmittingPaymentRef = useRef(false);
   const lastCheckoutTimestampRef = useRef(0);
@@ -1882,8 +1886,134 @@ export function POSScreen({
   // Tips & Change Calculation
   const isCashPayment = singleTreasury === 'cash' || singleTreasury.includes('cash');
   const receivedNum = Number(receivedAmount) || 0;
-  const changeDue = isCashPayment && receivedNum > finalTotal ? receivedNum - finalTotal : 0;
-  const calculatedTip = !isCashPayment && receivedNum > finalTotal ? receivedNum - finalTotal : 0;
+  const rawCashExcess = isCashPayment && receivedNum > finalTotal ? Math.max(0, Number((receivedNum - finalTotal).toFixed(2))) : 0;
+  const effectiveCashTip = isCashPayment && hasCashTip && rawCashExcess > 0
+    ? Math.min(rawCashExcess, Math.max(0, Number(cashTipAmount) || 0))
+    : 0;
+  const changeDue = isCashPayment ? Math.max(0, Number((rawCashExcess - effectiveCashTip).toFixed(2))) : 0;
+  const calculatedTip = isCashPayment
+    ? effectiveCashTip
+    : (receivedNum > finalTotal ? Number((receivedNum - finalTotal).toFixed(2)) : 0);
+
+  // Unique employees who performed services/items in the current cart
+  const invoiceServiceEmployees = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Employee[] = [];
+    cart.forEach(c => {
+      if (c.employeeId && c.employeeId !== 'any' && !seen.has(c.employeeId)) {
+        const emp = employees.find(e => e.id === c.employeeId);
+        if (emp) {
+          seen.add(emp.id);
+          list.push(emp);
+        }
+      }
+    });
+    return list;
+  }, [cart, employees]);
+
+  // All candidate tip recipients: Salon + Invoice Staff + any manually added extra staff
+  const tipCandidateRecipients = useMemo(() => {
+    const list: { id: string; name: string; isSalon?: boolean; isInvoiceStaff?: boolean }[] = [
+      { id: 'unspecified', name: 'المحل (إيراد عام)', isSalon: true }
+    ];
+    const addedIds = new Set<string>(['unspecified']);
+    invoiceServiceEmployees.forEach(emp => {
+      if (!addedIds.has(emp.id)) {
+        addedIds.add(emp.id);
+        list.push({ id: emp.id, name: emp.name, isInvoiceStaff: true });
+      }
+    });
+    extraTipEmployeeIds.forEach(empId => {
+      if (!addedIds.has(empId)) {
+        const emp = employees.find(e => e.id === empId);
+        if (emp) {
+          addedIds.add(emp.id);
+          list.push({ id: emp.id, name: emp.name, isInvoiceStaff: false });
+        }
+      }
+    });
+    return list;
+  }, [invoiceServiceEmployees, extraTipEmployeeIds, employees]);
+
+  // Distribute tip evenly across selected recipients (handling rounding cents accurately)
+  const distributeTipEvenly = (totalAmt: number, baseSplits?: Record<string, { selected: boolean; amount: string }>) => {
+    const source = baseSplits || tipSplits;
+    let selectedIds = tipCandidateRecipients
+      .filter(r => source[r.id]?.selected)
+      .map(r => r.id);
+
+    if (selectedIds.length === 0) {
+      selectedIds = invoiceServiceEmployees.length > 0
+        ? invoiceServiceEmployees.map(e => e.id)
+        : ['unspecified'];
+    }
+
+    const count = selectedIds.length;
+    const baseShare = Math.floor((totalAmt / count) * 100) / 100;
+    const remainder = Number((totalAmt - baseShare * count).toFixed(2));
+    const next: Record<string, { selected: boolean; amount: string }> = { ...source };
+    tipCandidateRecipients.forEach(r => {
+      if (!selectedIds.includes(r.id)) {
+        next[r.id] = { selected: false, amount: '' };
+      }
+    });
+    selectedIds.forEach((id, idx) => {
+      const share = idx === 0 ? Number((baseShare + remainder).toFixed(2)) : baseShare;
+      next[id] = { selected: true, amount: share > 0 ? share.toFixed(2) : '' };
+    });
+    setTipSplits(next);
+  };
+
+  // Auto-initialize or sync single-recipient tip amount whenever calculatedTip changes
+  useEffect(() => {
+    if (calculatedTip <= 0) return;
+    setTipSplits(prev => {
+      const selectedIds = Object.keys(prev).filter(id => prev[id]?.selected);
+      if (selectedIds.length === 0) {
+        const defaultIds = invoiceServiceEmployees.length > 0
+          ? invoiceServiceEmployees.map(e => e.id)
+          : ['unspecified'];
+        const count = defaultIds.length;
+        const baseShare = Math.floor((calculatedTip / count) * 100) / 100;
+        const remainder = Number((calculatedTip - baseShare * count).toFixed(2));
+        const next: Record<string, { selected: boolean; amount: string }> = {};
+        defaultIds.forEach((id, idx) => {
+          const share = idx === 0 ? Number((baseShare + remainder).toFixed(2)) : baseShare;
+          next[id] = { selected: true, amount: share.toFixed(2) };
+        });
+        return next;
+      }
+      if (selectedIds.length === 1) {
+        const onlyId = selectedIds[0];
+        const currentAmt = Number(prev[onlyId]?.amount) || 0;
+        if (Math.abs(currentAmt - calculatedTip) > 0.005) {
+          return {
+            ...prev,
+            [onlyId]: { selected: true, amount: calculatedTip.toFixed(2) }
+          };
+        }
+      }
+      return prev;
+    });
+  }, [calculatedTip, invoiceServiceEmployees]);
+
+  // Compute finalized tip allocations list & totals
+  const tipAllocatedList = useMemo(() => {
+    if (calculatedTip <= 0) return [] as { employeeId: string; employeeName: string; amount: number }[];
+    return tipCandidateRecipients
+      .filter(r => tipSplits[r.id]?.selected && (Number(tipSplits[r.id]?.amount) || 0) > 0)
+      .map(r => ({
+        employeeId: r.id,
+        employeeName: r.name,
+        amount: Number((Number(tipSplits[r.id]?.amount) || 0).toFixed(2))
+      }));
+  }, [calculatedTip, tipCandidateRecipients, tipSplits]);
+
+  const tipAllocatedTotal = useMemo(() => {
+    return Number(tipAllocatedList.reduce((sum, a) => sum + a.amount, 0).toFixed(2));
+  }, [tipAllocatedList]);
+
+  const tipRemainingToAllocate = Number((calculatedTip - tipAllocatedTotal).toFixed(2));
 
   const handleInvoicePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'before' | 'after') => {
     const file = e.target.files?.[0];
@@ -2021,8 +2151,22 @@ export function POSScreen({
         setIsSubmittingPayment(false);
         return;
       }
-      // If non-cash and has tip, the card terminal was charged with (remainingTotal + calculatedTip)
-      const actualTreasuryCharged = remainingTotal + (!isCashPayment && calculatedTip > 0 ? calculatedTip : 0);
+      if (calculatedTip > 0) {
+        if (tipAllocatedList.length === 0) {
+          alert('يرجى تحديد مستحق واحد على الأقل (المحل أو أحد الموظفين) لتوزيع مبلغ البقشيش.');
+          setIsSubmittingPayment(false);
+          isSubmittingPaymentRef.current = false;
+          return;
+        }
+        if (Math.abs(tipAllocatedTotal - calculatedTip) > 0.01) {
+          alert(`يجب أن يساوي مجموع مبالغ توزيع البقشيش (${tipAllocatedTotal.toFixed(2)}) إجمالي مبلغ البقشيش (${calculatedTip.toFixed(2)}) بالضبط.`);
+          setIsSubmittingPayment(false);
+          isSubmittingPaymentRef.current = false;
+          return;
+        }
+      }
+      // Treasury receives invoice net + tip (for both cash and non-cash; instant employee payouts are deducted from cash drawer in App.tsx)
+      const actualTreasuryCharged = remainingTotal + (calculatedTip > 0 ? calculatedTip : 0);
       if (actualTreasuryCharged > 0) splits.push({ amount: actualTreasuryCharged, treasuryId: singleTreasury });
       if (cashbackUsed > 0) splits.push({ amount: cashbackUsed, treasuryId: 'cashback' });
     } else {
@@ -2035,10 +2179,12 @@ export function POSScreen({
       splits = Object.entries(splitAmounts).filter(([_, amt]) => Number(amt) > 0).map(([tId, amt]) => ({ amount: Number(amt), treasuryId: tId }));
     }
 
-    const isUnspecifiedTip = tipEmployeeId === 'unspecified';
-    const assignedTipEmployee = isUnspecifiedTip
-      ? { id: 'unspecified', name: 'غير محدد (عامة للصالون)' }
-      : (employees.find(e => e.id === tipEmployeeId) || employees.find(e => e.id === cart[0]?.employeeId) || { id: 'unspecified', name: 'غير محدد (عامة للصالون)' });
+    const tipSummaryEmployeeId = tipAllocatedList.length === 1
+      ? tipAllocatedList[0].employeeId
+      : (tipAllocatedList.length > 1 ? 'split' : 'unspecified');
+    const tipSummaryEmployeeName = tipAllocatedList.length === 1
+      ? tipAllocatedList[0].employeeName
+      : tipAllocatedList.map(a => `${a.employeeName} (${a.amount.toFixed(2)})`).join(' + ');
     const isPooledDeferredTip = (settings.tipPayoutMethod === 'pooled_deferred' || (settings as any).tip_payout_method === 'pooled_deferred' || settings.tipsDirectCashDeduction === false || (settings as any).tips_direct_cash_deduction === false);
     const tipPayoutMode = isPooledDeferredTip ? 'pooled_deferred' : 'instant_cash';
 
@@ -2129,8 +2275,9 @@ export function POSScreen({
       promoCode: appliedPromo ? appliedPromo.code : undefined,
       promoDiscount: promoDiscountAmount > 0 ? promoDiscountAmount : undefined,
       tipAmount: calculatedTip > 0 ? calculatedTip : undefined,
-      tipEmployeeId: calculatedTip > 0 ? (isUnspecifiedTip ? 'unspecified' : assignedTipEmployee?.id) : undefined,
-      tipEmployeeName: calculatedTip > 0 ? (isUnspecifiedTip ? 'غير محدد (عامة للصالون)' : assignedTipEmployee?.name) : undefined,
+      tipEmployeeId: calculatedTip > 0 ? tipSummaryEmployeeId : undefined,
+      tipEmployeeName: calculatedTip > 0 ? tipSummaryEmployeeName : undefined,
+      tipAllocations: calculatedTip > 0 && tipAllocatedList.length > 0 ? tipAllocatedList : undefined,
       status: invoiceStatus,
 
       beforePhotoUrl: beforePhotoUrl || undefined,
@@ -2316,33 +2463,44 @@ export function POSScreen({
       }));
     }
 
-    if (calculatedTip > 0 && assignedTipEmployee) {
-      const tipPaymentMethodName = isCashPayment ? 'نقدي (كاش)' : (settings.treasuries.find(t => t.id === singleTreasury)?.name || 'بطاقة / فيزا');
-      const newTip: TipRecord = {
-        id: 'TIP-' + Math.random().toString(36).substring(2, 9).toUpperCase(),
-        salonId: settings.salonId,
-        branchId: (newInvoice as any)?.branchId,
-        invoiceId: newInvoice.id,
-        clientName: newInvoice.clientName,
-        employeeId: isUnspecifiedTip ? 'unspecified' : assignedTipEmployee.id,
-        employeeName: isUnspecifiedTip ? 'غير محدد (عامة للصالون)' : assignedTipEmployee.name,
-        amount: calculatedTip,
-        paymentMethod: tipPaymentMethodName,
-        date: newInvoice.date,
-        status: isUnspecifiedTip ? 'paid_out' : (tipPayoutMode === 'instant_cash' ? 'paid_out' : 'pending_payout'),
-        payoutMethod: isUnspecifiedTip ? undefined : tipPayoutMode,
-        paidOutAt: isUnspecifiedTip ? newInvoice.date : (tipPayoutMode === 'instant_cash' ? newInvoice.date : undefined),
-        paidOutTreasuryId: isUnspecifiedTip ? undefined : (tipPayoutMode === 'instant_cash' ? 'cash' : undefined),
-        notes: isUnspecifiedTip ? 'إكرامية عامة للصالون (غير مخصصة لموظف)' : undefined
-      };
-      if (setTips) {
-        setTips(prev => [...prev.filter(t => t.invoiceId !== newInvoice.id), newTip]);
+    if (calculatedTip > 0 && tipAllocatedList.length > 0) {
+      if (isCurrentlyEditing) {
+        await DB.deleteTipsByInvoiceId(newInvoice.id);
       }
-      DB.saveTip(newTip);
+      const tipPaymentMethodName = isCashPayment ? 'نقدي (كاش)' : (settings.treasuries.find(t => t.id === singleTreasury)?.name || 'بطاقة / فيزا');
+      const newTipRecords: TipRecord[] = tipAllocatedList.map((alloc, idx) => {
+        const isSalonShare = alloc.employeeId === 'unspecified';
+        return {
+          id: 'TIP-' + Math.random().toString(36).substring(2, 9).toUpperCase() + (tipAllocatedList.length > 1 ? `-${idx + 1}` : ''),
+          salonId: settings.salonId,
+          branchId: (newInvoice as any)?.branchId,
+          invoiceId: newInvoice.id,
+          clientName: newInvoice.clientName,
+          employeeId: isSalonShare ? 'unspecified' : alloc.employeeId,
+          employeeName: isSalonShare ? 'المحل (إيراد عام)' : alloc.employeeName,
+          amount: alloc.amount,
+          paymentMethod: tipPaymentMethodName,
+          date: newInvoice.date,
+          status: isSalonShare ? 'paid_out' : (tipPayoutMode === 'instant_cash' ? 'paid_out' : 'pending_payout'),
+          payoutMethod: isSalonShare ? undefined : tipPayoutMode,
+          paidOutAt: isSalonShare ? newInvoice.date : (tipPayoutMode === 'instant_cash' ? newInvoice.date : undefined),
+          paidOutTreasuryId: isSalonShare ? undefined : (tipPayoutMode === 'instant_cash' ? 'cash' : undefined),
+          notes: isSalonShare
+            ? 'نصيب المحل من البقشيش (إيراد عام)'
+            : (tipAllocatedList.length > 1 ? `بقشيش مقسّم (${tipAllocatedList.length} مستحقين)` : undefined)
+        };
+      });
+      if (setTips) {
+        setTips(prev => [...prev.filter(t => t.invoiceId !== newInvoice.id), ...newTipRecords]);
+      }
+      for (const tipRec of newTipRecords) {
+        DB.saveTip(tipRec);
+      }
     } else if (isCurrentlyEditing) {
       if (setTips) {
         setTips(prev => prev.filter(t => t.invoiceId !== newInvoice.id));
       }
+      DB.deleteTipsByInvoiceId(newInvoice.id);
     }
 
       if (onCheckoutComplete) {
@@ -2417,6 +2575,10 @@ export function POSScreen({
       setSplitAmounts({});
       setReceivedAmount('');
       setTipEmployeeId('');
+      setHasCashTip(false);
+      setCashTipAmount('');
+      setTipSplits({});
+      setExtraTipEmployeeIds([]);
       setAppliedPromo(null);
       setPromoDiscountAmount(0);
       setPromoError(null);
@@ -5217,63 +5379,255 @@ export function POSScreen({
                       </div>
                     </div>
 
-                    {/* Case 1: Cash Change Due */}
-                    {isCashPayment && changeDue > 0 && (
-                      <div className="flex items-center justify-between text-xs bg-emerald-50 text-emerald-800 p-2.5 rounded-xl border border-emerald-200 font-bold">
-                        <span>الباقي المستحق للعميل (كاش):</span>
-                        <span className="font-mono text-base font-black text-emerald-700">
-                          {changeDue.toFixed(2)} {settings.currency}
-                        </span>
+                    {/* Case 1: Cash Excess -> Optional Cash Tip + Remaining Change Due */}
+                    {isCashPayment && rawCashExcess > 0 && (
+                      <div className="space-y-2.5 bg-emerald-50/70 p-3 rounded-2xl border border-emerald-200">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                          <span>إجمالي الزيادة (الباقي قبل البقشيش):</span>
+                          <span className="font-mono font-black text-slate-800">
+                            {rawCashExcess.toFixed(2)} {settings.currency}
+                          </span>
+                        </div>
+
+                        <label className="flex items-center gap-2 text-xs font-bold text-purple-900 bg-white/90 p-2.5 rounded-xl border border-purple-200 cursor-pointer hover:bg-purple-50/60 transition-colors">
+                          <input
+                            type="checkbox"
+                            checked={hasCashTip}
+                            onChange={e => {
+                              const checked = e.target.checked;
+                              setHasCashTip(checked);
+                              if (checked && (!cashTipAmount || Number(cashTipAmount) <= 0)) {
+                                setCashTipAmount(rawCashExcess);
+                              }
+                              if (!checked) {
+                                setCashTipAmount('');
+                                setTipSplits({});
+                              }
+                            }}
+                            className="w-4 h-4 rounded accent-purple-600 cursor-pointer"
+                          />
+                          <span>تخصيص جزء من الباقي كبقشيش (إكرامية)</span>
+                        </label>
+
+                        {hasCashTip && (
+                          <div className="flex items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-purple-200">
+                            <label className="text-xs font-bold text-purple-900">مبلغ البقشيش:</label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                max={rawCashExcess}
+                                step="any"
+                                value={cashTipAmount}
+                                onChange={e => {
+                                  if (e.target.value === '') {
+                                    setCashTipAmount('');
+                                  } else {
+                                    const val = Math.min(rawCashExcess, Math.max(0, Number(e.target.value) || 0));
+                                    setCashTipAmount(val);
+                                  }
+                                }}
+                                placeholder="0.00"
+                                className="w-24 px-2.5 py-1 bg-purple-50/50 border border-purple-300 rounded-lg text-left font-mono font-black text-sm text-purple-900 focus:border-purple-600 outline-none"
+                              />
+                              <span className="text-xs text-slate-500 font-bold">{settings.currency}</span>
+                              <button
+                                type="button"
+                                onClick={() => setCashTipAmount(rawCashExcess)}
+                                className="px-2 py-1 text-[10px] font-bold bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-lg cursor-pointer transition-colors"
+                              >
+                                كامل الباقي
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between text-xs bg-emerald-100/80 text-emerald-900 p-2.5 rounded-xl border border-emerald-300 font-bold">
+                          <span>الباقي الذي يجب تسليمه للعميل (كاش):</span>
+                          <span className="font-mono text-base font-black text-emerald-800">
+                            {changeDue.toFixed(2)} {settings.currency}
+                          </span>
+                        </div>
                       </div>
                     )}
 
-                    {/* Case 2: Non-Cash Tip Recognized */}
-                    {!isCashPayment && calculatedTip > 0 && (
-                      <div className="space-y-2.5 bg-gradient-to-br from-purple-50 to-indigo-50 text-purple-950 p-4 rounded-2xl border border-purple-200 shadow-xs">
-                        <div className="flex items-center justify-between border-b border-purple-200/60 pb-2">
+                    {/* Tip Distribution Panel (Shared for BOTH Cash Tip & Non-Cash Tip) */}
+                    {calculatedTip > 0 && (
+                      <div className="space-y-2.5 bg-gradient-to-br from-purple-50 to-indigo-50 text-purple-950 p-3.5 rounded-2xl border border-purple-200 shadow-xs">
+                        <div className="flex items-center justify-between border-b border-purple-200/70 pb-2 gap-2">
                           <span className="flex items-center gap-1.5 text-xs font-black text-purple-900">
                             <DollarSign size={16} className="text-purple-600" />
-                            <span>مبلغ الزيادة (الإكرامية / البقشيش):</span>
+                            <span>{isCashPayment ? 'توزيع البقشيش (كاش):' : 'مبلغ الزيادة (الإكرامية / البقشيش):'}</span>
                           </span>
-                          <span className="font-mono text-lg font-black text-purple-700">
-                            +{calculatedTip.toFixed(2)} {settings.currency}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-[11px] bg-white/80 p-2.5 rounded-xl border border-purple-100">
-                          <div>
-                            <span className="text-slate-500 block">المبلغ المدفوع بالفيزا:</span>
-                            <span className="font-mono font-bold text-slate-800">{receivedNum.toFixed(2)} {settings.currency}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500 block">صافي الفاتورة:</span>
-                            <span className="font-mono font-bold text-slate-800">{finalTotal.toFixed(2)} {settings.currency}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => distributeTipEvenly(calculatedTip)}
+                              className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[10px] font-bold cursor-pointer transition-colors"
+                            >
+                              تقسيم بالتساوي
+                            </button>
+                            <span className="font-mono text-base font-black text-purple-700">
+                              +{calculatedTip.toFixed(2)} {settings.currency}
+                            </span>
                           </div>
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] font-bold text-purple-900 mb-1">الموظف المستحق للإكرامية *</label>
-                          <select
-                            value={tipEmployeeId || 'unspecified'}
-                            onChange={e => setTipEmployeeId(e.target.value)}
-                            className="w-full bg-white border border-purple-300 rounded-xl px-3 py-1.5 text-xs font-bold text-purple-950 outline-none focus:border-purple-600 shadow-2xs"
-                          >
-                            <option value="unspecified">غير محدد (إكرامية عامة للصالون)</option>
-                            {employees.filter(e => e.isActive !== false).map(emp => (
-                              <option key={emp.id} value={emp.id}>{emp.name}</option>
-                            ))}
-                          </select>
+                        {!isCashPayment && (
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-white/80 p-2 rounded-xl border border-purple-100">
+                            <div>
+                              <span className="text-slate-500 block">المبلغ المدفوع إلكترونياً:</span>
+                              <span className="font-mono font-bold text-slate-800">{receivedNum.toFixed(2)} {settings.currency}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 block">صافي الفاتورة:</span>
+                              <span className="font-mono font-bold text-slate-800">{finalTotal.toFixed(2)} {settings.currency}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-bold text-purple-900">
+                            توزيع البقشيش على المحل ومنفذي الخدمات بالفاتورة:
+                          </div>
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                            {tipCandidateRecipients.map(rec => {
+                              const entry = tipSplits[rec.id] || { selected: false, amount: '' };
+                              return (
+                                <div
+                                  key={rec.id}
+                                  className={`flex items-center justify-between gap-2 p-2 rounded-xl border transition-colors ${
+                                    entry.selected
+                                      ? 'bg-white border-purple-300 shadow-2xs'
+                                      : 'bg-white/50 border-slate-200/80'
+                                  }`}
+                                >
+                                  <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer flex-1 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={entry.selected}
+                                      onChange={e => {
+                                        const isChecked = e.target.checked;
+                                        setTipSplits(prev => {
+                                          const currentOtherSum = Object.entries(prev)
+                                            .filter(([k, v]) => k !== rec.id && v.selected)
+                                            .reduce((s, [_, v]) => s + (Number(v.amount) || 0), 0);
+                                          const rem = Math.max(0, Number((calculatedTip - currentOtherSum).toFixed(2)));
+                                          return {
+                                            ...prev,
+                                            [rec.id]: {
+                                              selected: isChecked,
+                                              amount: isChecked ? (rem > 0 ? rem.toFixed(2) : '') : ''
+                                            }
+                                          };
+                                        });
+                                      }}
+                                      className="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer shrink-0"
+                                    />
+                                    <span className="truncate">{rec.name}</span>
+                                    {rec.isSalon && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 font-bold shrink-0">
+                                        للمحل
+                                      </span>
+                                    )}
+                                    {rec.isInvoiceStaff && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold shrink-0">
+                                        منفذ بالفاتورة
+                                      </span>
+                                    )}
+                                  </label>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="any"
+                                      disabled={!entry.selected}
+                                      value={entry.selected ? entry.amount : ''}
+                                      onChange={e => {
+                                        const val = e.target.value;
+                                        setTipSplits(prev => ({
+                                          ...prev,
+                                          [rec.id]: { selected: true, amount: val }
+                                        }));
+                                      }}
+                                      placeholder="0.00"
+                                      className="w-20 px-2 py-1 bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400 border border-purple-200 rounded-lg text-left font-mono font-bold text-xs text-purple-950 focus:border-purple-600 focus:bg-white outline-none"
+                                    />
+                                    <span className="text-[10px] text-slate-500 font-bold">{settings.currency}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Add extra employee from branch */}
+                          {(() => {
+                            const availableExtraEmps = employees.filter(
+                              e => e.isActive !== false && !tipCandidateRecipients.some(r => r.id === e.id)
+                            );
+                            if (availableExtraEmps.length === 0) return null;
+                            return (
+                              <select
+                                value=""
+                                onChange={e => {
+                                  const empId = e.target.value;
+                                  if (!empId) return;
+                                  setExtraTipEmployeeIds(prev => (prev.includes(empId) ? prev : [...prev, empId]));
+                                  setTipSplits(prev => {
+                                    const currentSum = Object.values(prev)
+                                      .filter(v => v.selected)
+                                      .reduce((s, v) => s + (Number(v.amount) || 0), 0);
+                                    const rem = Math.max(0, Number((calculatedTip - currentSum).toFixed(2)));
+                                    return {
+                                      ...prev,
+                                      [empId]: { selected: true, amount: rem > 0 ? rem.toFixed(2) : '' }
+                                    };
+                                  });
+                                }}
+                                className="w-full bg-white border border-dashed border-purple-300 rounded-xl px-3 py-1.5 text-[11px] font-bold text-purple-800 outline-none focus:border-purple-600 cursor-pointer"
+                              >
+                                <option value="">+ إضافة موظف آخر من الفرع لتقسيم البقشيش...</option>
+                                {availableExtraEmps.map(emp => (
+                                  <option key={emp.id} value={emp.id}>{emp.name}</option>
+                                ))}
+                              </select>
+                            );
+                          })()}
                         </div>
 
-                        {(tipEmployeeId === 'unspecified' || !tipEmployeeId) ? (
-                          <div className="text-[11px] font-semibold p-2.5 rounded-xl border flex items-center gap-1.5 bg-purple-100/70 border-purple-300 text-purple-950">
-                            <Sparkles size={14} className="text-purple-700 shrink-0" />
-                            <span>إكرامية عامة للصالون: لا تُخصص لأي موظف وتُسجل كإيراد عام للصالون (لن يتم خصم أي مبالغ من درج الكاش).</span>
-                          </div>
-                        ) : (() => {
+                        {/* Live sum check */}
+                        <div className={`flex items-center justify-between text-[11px] font-bold px-2.5 py-1.5 rounded-xl border ${
+                          Math.abs(tipRemainingToAllocate) <= 0.01
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}>
+                          <span>الموزع: <span className="font-mono">{tipAllocatedTotal.toFixed(2)}</span> / <span className="font-mono">{calculatedTip.toFixed(2)}</span> {settings.currency}</span>
+                          {Math.abs(tipRemainingToAllocate) <= 0.01 ? (
+                            <span className="flex items-center gap-1 text-emerald-700">
+                              <CheckCircle2 size={13} />
+                              <span>مطابق تماماً</span>
+                            </span>
+                          ) : tipRemainingToAllocate > 0 ? (
+                            <span>متبقي للتوزيع: {tipRemainingToAllocate.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-red-700">زيادة: {Math.abs(tipRemainingToAllocate).toFixed(2)}</span>
+                          )}
+                        </div>
+
+                        {(() => {
+                          const hasSalonShare = tipAllocatedList.some(a => a.employeeId === 'unspecified');
+                          const hasEmpShare = tipAllocatedList.some(a => a.employeeId !== 'unspecified');
                           const isPooled = (settings.tipPayoutMethod === 'pooled_deferred' || (settings as any).tip_payout_method === 'pooled_deferred' || settings.tipsDirectCashDeduction === false || (settings as any).tips_direct_cash_deduction === false);
+                          if (!hasEmpShare && hasSalonShare) {
+                            return (
+                              <div className="text-[11px] font-semibold p-2 rounded-xl border flex items-center gap-1.5 bg-purple-100/70 border-purple-300 text-purple-950">
+                                <Sparkles size={14} className="text-purple-700 shrink-0" />
+                                <span>يُسجل كامل المبلغ كإيراد عام للصالون في الخزينة ولا يُصرف لأي موظف.</span>
+                              </div>
+                            );
+                          }
                           return (
-                            <div className="text-[11px] font-semibold p-2.5 rounded-xl border flex items-center gap-1.5" style={{
+                            <div className="text-[11px] font-semibold p-2 rounded-xl border flex items-center gap-1.5" style={{
                               backgroundColor: !isPooled ? '#ecfdf5' : '#eef2ff',
                               borderColor: !isPooled ? '#a7f3d0' : '#c7d2fe',
                               color: !isPooled ? '#065f46' : '#3730a3'
@@ -5281,18 +5635,12 @@ export function POSScreen({
                               {!isPooled ? (
                                 <>
                                   <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block shrink-0"></span>
-                                    <span>الصرف الفوري: يُخصم البقشيش فوراً نقداً من درج الكاش لتسليمه للموظف، وتُسجل الفيزا بكامل المبلغ ({receivedNum.toFixed(2)} {settings.currency}).</span>
-                                  </span>
+                                  <span>الصرف الفوري: تُخصم حصص الموظفين فوراً من درج الكاش لتسليمها لهم، وتبقى حصة المحل كإيراد بالخزينة.</span>
                                 </>
                               ) : (
                                 <>
                                   <Clock size={14} className="text-indigo-600 shrink-0" />
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></span>
-                                    <span>الصرف المؤجل: يُسجل البقشيش كرصيد مجمع للموظف ويُصرف لاحقاً من الخزينة المحددة.</span>
-                                  </span>
+                                  <span>الصرف المؤجل: تُسجل حصص الموظفين كرصيد معلق لصرفه لاحقاً من شاشة البقشيش، وحصة المحل كإيراد عام.</span>
                                 </>
                               )}
                             </div>

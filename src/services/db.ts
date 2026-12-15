@@ -4661,6 +4661,22 @@ export const DB = {
       return t;
     } catch (e) { console.error('DB.saveTip exception:', e); return null; }
   },
+  async deleteTip(id: string) {
+    const client = sb(); if (!client || !id) return false;
+    try {
+      const { error } = await client.from('tips').delete().eq('id', id);
+      if (error) { console.error('DB.deleteTip error:', error.message); return false; }
+      return true;
+    } catch (e) { console.error('DB.deleteTip exception:', e); return false; }
+  },
+  async deleteTipsByInvoiceId(invoiceId: string) {
+    const client = sb(); if (!client || !invoiceId) return false;
+    try {
+      const { error } = await client.from('tips').delete().eq('invoice_id', invoiceId);
+      if (error) { console.error('DB.deleteTipsByInvoiceId error:', error.message); return false; }
+      return true;
+    } catch (e) { console.error('DB.deleteTipsByInvoiceId exception:', e); return false; }
+  },
 
   // ---- عهد الموظفين (Employee Custodies) ----
   async fetchCustodies(salonId?: string) {

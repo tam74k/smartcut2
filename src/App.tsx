@@ -3489,22 +3489,31 @@ export default function App() {
         userId: invActorId
       } as any));
 
-    // 2.b. If tip was paid via non-cash method and branch mode is 'instant_cash', deduct tip immediately from Cash Drawer
+    // 2.b. If branch tip mode is 'instant_cash', deduct employee tip shares immediately from Cash Drawer
+    // (Salon/unspecified share stays in the treasury as salon revenue)
     const isPooledDeferredTip = (settings.tipPayoutMethod === 'pooled_deferred' || (settings as any).tip_payout_method === 'pooled_deferred' || settings.tipsDirectCashDeduction === false || (settings as any).tips_direct_cash_deduction === false);
     const tipMode = isPooledDeferredTip ? 'pooled_deferred' : 'instant_cash';
-    const isUnspecifiedTip = !invoice.tipEmployeeId || invoice.tipEmployeeId === 'unspecified' || invoice.tipEmployeeName?.includes('غير محدد');
-    if (invoice.tipAmount && invoice.tipAmount > 0 && tipMode === 'instant_cash' && !isUnspecifiedTip) {
-      const hasNonCashPayment = effectiveSplits.some(s => s.treasuryId !== 'cash' && !s.treasuryId.includes('cash') && s.treasuryId !== 'cashback');
-      if (hasNonCashPayment) {
-        const cashTreasuryId = settings.treasuries.find(t => t.id === 'cash' || t.name.includes('كاش') || t.name.includes('نقد'))?.id || 'cash';
+    if (invoice.tipAmount && invoice.tipAmount > 0 && tipMode === 'instant_cash') {
+      const cashTreasuryId = settings.treasuries.find(t => t.id === 'cash' || t.name.includes('كاش') || t.name.includes('نقد'))?.id || 'cash';
+      const allocations = Array.isArray(invoice.tipAllocations) && invoice.tipAllocations.length > 0
+        ? invoice.tipAllocations
+        : (invoice.tipEmployeeId && invoice.tipEmployeeId !== 'unspecified' && !invoice.tipEmployeeName?.includes('غير محدد')
+            ? [{ employeeId: invoice.tipEmployeeId, employeeName: invoice.tipEmployeeName || 'الموظف', amount: invoice.tipAmount }]
+            : []);
+
+      const employeeTipAllocations = allocations.filter(
+        a => a.employeeId && a.employeeId !== 'unspecified' && Number(a.amount) > 0
+      );
+
+      employeeTipAllocations.forEach((alloc, idx) => {
         newTrxs.push({
-          id: `TRX-TIP-${invoiceWithBranch.id}`,
+          id: employeeTipAllocations.length === 1 ? `TRX-TIP-${invoiceWithBranch.id}` : `TRX-TIP-${invoiceWithBranch.id}-${idx}`,
           salonId: settings.salonId,
           date: ensureLocalDateTimeStr(invoiceWithBranch.date),
           type: 'out',
-          amount: invoice.tipAmount,
+          amount: Number(alloc.amount),
           category: 'صرف بقشيش فوري',
-          description: `صرف بقشيش فوري كاش - فاتورة ${invoiceWithBranch.id} للموظف ${invoice.tipEmployeeName || 'الموظف'}`,
+          description: `صرف بقشيش فوري كاش - فاتورة ${invoiceWithBranch.id} للموظف ${alloc.employeeName || 'الموظف'}`,
           treasury: cashTreasuryId,
           treasuryId: cashTreasuryId,
           branchId: activeBranchId,
@@ -3518,7 +3527,7 @@ export default function App() {
           userName: invActorName,
           userId: invActorId
         } as any);
-      }
+      });
     }
 
     // 2.c. If instant commission from drawer is enabled and invoice has target-exempt services, deduct directly from Cash Drawer

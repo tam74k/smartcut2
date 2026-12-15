@@ -1274,6 +1274,7 @@ export interface Invoice {
   tipAmount?: number;
   tipEmployeeId?: string;
   tipEmployeeName?: string;
+  tipAllocations?: { employeeId: string; employeeName: string; amount: number }[];
   zatcaQr?: string;
   zatcaHash?: string;
   zatcaReportingStatus?: 'reported' | 'cleared' | 'failed' | 'not_submitted';
