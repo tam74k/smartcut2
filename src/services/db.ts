@@ -3098,82 +3098,117 @@ export const DB = {
 
   // ---- الخدمات ----
   async fetchServices(salonId?: string) { return DB.fetchAll<any>('services', undefined, salonId); },
+  buildServiceRow(s: any, salonId?: string) {
+    const validSalonId = toSalonUUID(salonId || s.salonId || getSalonId());
+    const estType = s.estimatedCostType || (s as any).estimated_cost_type || 'fixed';
+    const estVal = Number(s.estimatedCostValue ?? (s as any).estimated_cost_value ?? 0) || 0;
+    const rawDesc = String(s.description || '').replace(/\s*\[EST_COST:(fixed|percentage):[0-9.]+\]/g, '').trim();
+    const descWithCost = estVal > 0 ? `${rawDesc ? rawDesc + ' ' : ''}[EST_COST:${estType}:${estVal}]` : (rawDesc || null);
+
+    return {
+      id: s.id,
+      salon_id: validSalonId,
+      branch_id: toBranchUUID(s.branchId) || s.branchId || null,
+      category_id: s.categoryId || null,
+      name: s.name,
+      description: descWithCost,
+      price: Number(s.price ?? 0) || 0,
+      price2: (s.price2 !== undefined && s.price2 !== null && s.price2 !== '') ? Number(s.price2) : null,
+      price3: (s.price3 !== undefined && s.price3 !== null && s.price3 !== '') ? Number(s.price3) : null,
+      foreigner_price: (s.foreignerPrice !== undefined && s.foreignerPrice !== null && s.foreignerPrice !== '') ? Number(s.foreignerPrice) : null,
+      discount_price: Number(s.discountPrice ?? 0) || 0,
+      commission_rate: Number(s.employeeCommissionPercentage ?? s.commissionRate ?? 0) || 0,
+      commission_amount: Number(s.employeeCommissionAmount ?? s.commissionAmount ?? 0) || 0,
+      employee_commission_percentage: Number(s.employeeCommissionPercentage ?? s.commissionRate ?? 0) || 0,
+      employee_commission_amount: Number(s.employeeCommissionAmount ?? s.commissionAmount ?? 0) || 0,
+      commissionable_amount: (s.commissionableAmount !== undefined && s.commissionableAmount !== null && s.commissionableAmount !== '') ? Number(s.commissionableAmount) : null,
+      is_target_exempt: s.isTargetExempt ? 1 : 0,
+      referral_commission_type: s.referralCommissionType || 'percentage',
+      referral_commission_amount: Number(s.referralCommissionAmount ?? 0) || 0,
+      cashback_percentage: Number(s.cashbackPercentage ?? s.cashbackPercent ?? 0) || 0,
+      client_referral_cashback_type: s.clientReferralCashbackType || 'percentage',
+      client_referral_cashback_amount: Number(s.clientReferralCashbackAmount ?? 0) || 0,
+      duration: Number(s.durationMinutes ?? s.duration ?? 30) || 30,
+      duration_minutes: Number(s.durationMinutes ?? s.duration ?? 30) || 30,
+      barcode: s.barcode || null,
+      image_url: s.imageUrl || s.image_url || null,
+      is_priority: Boolean(s.isPriority ?? s.is_priority ?? false),
+      card_color: s.cardColor || s.card_color || null,
+      priority_order: Number(s.priorityOrder ?? s.priority_order ?? 0) || 0,
+      is_active: s.isActive !== false,
+      type: s.type || 'service'
+    } as Record<string, any>;
+  },
   async saveService(s: any, salonId?: string) {
     const client = sb(); if (!client || !s) return null;
-    const validSalonId = toSalonUUID(salonId || s.salonId || getSalonId());
     try {
-      const snap: any = {
-        id: s.id, 
-        salon_id: validSalonId, 
-        branch_id: toBranchUUID(s.branchId) || s.branchId || null,
-        category_id: s.categoryId || null, 
-        name: s.name,
-        price: s.price ?? 0, 
-        price2: (s.price2 !== undefined && s.price2 !== null && s.price2 !== '') ? Number(s.price2) : null,
-        price3: (s.price3 !== undefined && s.price3 !== null && s.price3 !== '') ? Number(s.price3) : null,
-        foreigner_price: (s.foreignerPrice !== undefined && s.foreignerPrice !== null && s.foreignerPrice !== '') ? Number(s.foreignerPrice) : null,
-        discount_price: s.discountPrice ?? 0,
-        commission_rate: s.employeeCommissionPercentage ?? s.commissionRate ?? 0,
-        commission_amount: s.employeeCommissionAmount ?? s.commissionAmount ?? 0,
-        employee_commission_percentage: s.employeeCommissionPercentage ?? s.commissionRate ?? 0,
-        employee_commission_amount: s.employeeCommissionAmount ?? s.commissionAmount ?? 0,
-        commissionable_amount: s.commissionableAmount ?? (s as any).commissionable_amount ?? null,
-        estimated_cost_type: s.estimatedCostType || (s as any).estimated_cost_type || 'fixed',
-        estimated_cost_value: (s.estimatedCostValue !== undefined && s.estimatedCostValue !== null && s.estimatedCostValue !== '') ? Number(s.estimatedCostValue) : 0,
-        is_target_exempt: s.isTargetExempt ? 1 : 0,
-        referral_commission_type: s.referralCommissionType || 'percentage',
-        referral_commission_amount: s.referralCommissionAmount ?? 0,
-        cashback_percentage: s.cashbackPercentage ?? 0,
-        client_referral_cashback_type: s.clientReferralCashbackType || 'percentage',
-        client_referral_cashback_amount: s.clientReferralCashbackAmount ?? 0,
-        duration: s.durationMinutes ?? s.duration ?? 30,
-        duration_minutes: s.durationMinutes ?? s.duration ?? 30, 
-        barcode: s.barcode || null,
-        image_url: s.imageUrl || s.image_url || null,
-        is_priority: s.isPriority ?? s.is_priority ?? false,
-        card_color: s.cardColor || s.card_color || null,
-        priority_order: s.priorityOrder ?? s.priority_order ?? 0,
-        is_active: s.isActive !== false, 
-        type: s.type || 'service'
-      };
-      if (s.branchCode || (s as any).branch_code) {
-        snap.branch_code = s.branchCode || (s as any).branch_code;
+      const snap: Record<string, any> = this.buildServiceRow(s, salonId);
+
+      let attempts = 0;
+      let networkRetries = 0;
+      let lastError: any = null;
+
+      while (attempts < 10) {
+        attempts++;
+        let error: any = null;
+        try {
+          const res = await client.from('services').upsert(snap, { onConflict: 'id' });
+          error = res.error;
+        } catch (fetchErr: any) {
+          error = { message: fetchErr?.message || 'Network error', isNetwork: true };
+        }
+        if (!error) {
+          lastError = null;
+          break;
+        }
+
+        lastError = error;
+        const errMsg = String(error.message || '');
+
+        if (
+          error.isNetwork ||
+          errMsg.includes('Failed to fetch') ||
+          errMsg.includes('NetworkError') ||
+          errMsg.includes('timeout') ||
+          errMsg.includes('502') ||
+          errMsg.includes('503') ||
+          errMsg.includes('504')
+        ) {
+          if (networkRetries < 3) {
+            networkRetries++;
+            await new Promise(res => setTimeout(res, 400 * networkRetries));
+            continue;
+          }
+          break;
+        }
+
+        // Foreign key fallback for branch_id / category_id
+        if (error.code === '23503' || errMsg.includes('foreign key')) {
+          if (snap.branch_id && (errMsg.includes('branch_id') || error.details?.includes('branches'))) {
+            snap.branch_id = null;
+            continue;
+          }
+          if (snap.category_id && (errMsg.includes('category_id') || error.details?.includes('categories'))) {
+            snap.category_id = null;
+            continue;
+          }
+        }
+
+        // Automatically strip any unknown schema column and retry
+        const missingColMatch = errMsg.match(/Could not find the '([^']+)' column of '([^']+)'/i)
+          || errMsg.match(/column "([^"]+)" of relation "([^"]+)" does not exist/i);
+        if (missingColMatch && snap[missingColMatch[1]] !== undefined) {
+          delete snap[missingColMatch[1]];
+          continue;
+        }
+
+        break;
       }
-      if (s.branchPrices && Object.keys(s.branchPrices).length > 0) {
-        snap.branch_prices = s.branchPrices;
+
+      if (lastError) {
+        console.error('DB.saveService final error:', lastError.message);
+        return null;
       }
-      let { error } = await client.from('services').upsert(snap, { onConflict: 'id' });
-      if (error) {
-        let retried = false;
-        if (error.message?.includes('branch_code')) { delete snap.branch_code; retried = true; }
-        if (error.message?.includes('price2')) {
-          const added = await ensureColumn('services', 'price2', 'NUMERIC(10,2)');
-          if (!added) delete snap.price2;
-          retried = true;
-        }
-        if (error.message?.includes('price3')) {
-          const added = await ensureColumn('services', 'price3', 'NUMERIC(10,2)');
-          if (!added) delete snap.price3;
-          retried = true;
-        }
-        if (error.message?.includes('estimated_cost_type')) {
-          const added = await ensureColumn('services', 'estimated_cost_type', 'TEXT');
-          if (!added) delete snap.estimated_cost_type;
-          retried = true;
-        }
-        if (error.message?.includes('estimated_cost_value')) {
-          const added = await ensureColumn('services', 'estimated_cost_value', 'NUMERIC(10,2)');
-          if (!added) delete snap.estimated_cost_value;
-          retried = true;
-        }
-        if (error.message?.includes('branch_prices')) { delete snap.branch_prices; retried = true; }
-        if (error.message?.includes('branch_id')) { delete snap.branch_id; retried = true; }
-        if (retried) {
-          const retry = await client.from('services').upsert(snap, { onConflict: 'id' });
-          error = retry.error;
-        }
-      }
-      if (error) { console.error('DB.saveService error:', error.message); return null; }
       return s;
     } catch (e) { console.error('DB.saveService exception:', e); return null; }
   },
@@ -3181,39 +3216,29 @@ export const DB = {
     if (!list || !list.length) return true;
     const client = sb();
     if (!client) return false;
-    const validSalonId = toSalonUUID(salonId || getSalonId());
+    let allOk = true;
     const chunkSize = 50;
     for (let i = 0; i < list.length; i += chunkSize) {
       const chunk = list.slice(i, i + chunkSize);
-      const rows = chunk.map(s => ({
-        id: s.id, 
-        salon_id: toSalonUUID(s.salonId || validSalonId), 
-        branch_id: toBranchUUID(s.branchId) || s.branchId || null,
-        category_id: s.categoryId || null, 
-        name: s.name,
-        price: s.price ?? 0, 
-        price2: (s.price2 !== undefined && s.price2 !== null && s.price2 !== '') ? Number(s.price2) : null,
-        price3: (s.price3 !== undefined && s.price3 !== null && s.price3 !== '') ? Number(s.price3) : null,
-        duration: s.duration ?? 30, 
-        commission_rate: s.commissionRate ?? 0, 
-        commission_type: s.commissionType || 'percentage',
-        fixed_commission_amount: s.fixedCommissionAmount ?? 0,
-        order: s.order ?? 0,
-        branch_prices: s.branchPrices || {},
-        service_type: s.serviceType || 'salon'
-      }));
+      const rows = chunk.map(s => this.buildServiceRow(s, salonId));
       try {
         const { error } = await client.from('services').upsert(rows, { onConflict: 'id' });
         if (error) {
           console.warn('Batch saveServices error, falling back to sequential:', error.message);
-          for (const s of chunk) await this.saveService(s, salonId);
+          for (const s of chunk) {
+            const res = await this.saveService(s, salonId);
+            if (!res) allOk = false;
+          }
         }
       } catch (err) {
         console.warn('Batch saveServices exception, falling back to sequential:', err);
-        for (const s of chunk) await this.saveService(s, salonId);
+        for (const s of chunk) {
+          const res = await this.saveService(s, salonId);
+          if (!res) allOk = false;
+        }
       }
     }
-    return true;
+    return allOk;
   },
 
   // ---- نظام إدارة ومراقبة المساحات التخزينية للفروع في Supabase Storage ----
@@ -5920,6 +5945,10 @@ export function dbServiceToApp(row: any) {
   const price = Number(row.price) || 0;
   const rawDiscount = Number(row.discountPrice ?? row.discount_price);
   const validDiscount = (!isNaN(rawDiscount) && rawDiscount > 0 && rawDiscount < price) ? rawDiscount : undefined;
+  const rawDesc = String(row.description || '');
+  const estMatch = rawDesc.match(/\[EST_COST:(fixed|percentage):([0-9.]+)\]/);
+  const parsedEstType = estMatch ? (estMatch[1] as 'fixed' | 'percentage') : undefined;
+  const parsedEstVal = estMatch ? Number(estMatch[2]) : undefined;
 
   return {
     id: row.id, 
@@ -5944,8 +5973,8 @@ export function dbServiceToApp(row: any) {
     commissionableAmount: (row.commissionableAmount !== undefined && row.commissionableAmount !== null && row.commissionableAmount !== '') 
       ? Number(row.commissionableAmount) 
       : ((row.commissionable_amount !== undefined && row.commissionable_amount !== null && row.commissionable_amount !== '') ? Number(row.commissionable_amount) : undefined),
-    estimatedCostType: (row.estimatedCostType || row.estimated_cost_type) === 'percentage' ? 'percentage' : 'fixed',
-    estimatedCostValue: Number(row.estimatedCostValue ?? row.estimated_cost_value ?? 0) || 0,
+    estimatedCostType: ((row.estimatedCostType || row.estimated_cost_type || parsedEstType) === 'percentage' ? 'percentage' : 'fixed') as 'fixed' | 'percentage',
+    estimatedCostValue: Number(row.estimatedCostValue ?? row.estimated_cost_value ?? parsedEstVal ?? 0) || 0,
     isTargetExempt: Boolean(row.isTargetExempt ?? row.is_target_exempt),
     referralCommissionType: row.referralCommissionType || row.referral_commission_type || 'percentage',
     referralCommissionAmount: Number(row.referralCommissionAmount ?? row.referral_commission_amount ?? 0),

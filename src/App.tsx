@@ -2210,7 +2210,7 @@ export default function App() {
       }));
       const other = prev.filter(s => s.salonId && s.salonId !== currentSalonId && (s as any).salon_id !== currentSalonId);
       const res = [...other, ...tagged];
-      DB.saveServices(tagged);
+      DB.saveServices(tagged, currentSalonId);
       return res;
     });
   };

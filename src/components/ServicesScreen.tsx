@@ -389,7 +389,7 @@ export function ServicesScreen({
     }
   };
 
-  const handleExecuteImport = () => {
+  const handleExecuteImport = async () => {
     if (importedRows.length === 0) return;
 
     let updatedCategories = [...categories];
@@ -434,12 +434,18 @@ export function ServicesScreen({
       return;
     }
 
+    const savedOk = await DB.saveServices(newServices, settings?.salonId);
+    if (!savedOk) {
+      setImportError('⛔ تعذر حفظ الخدمات المستوردة في قاعدة البيانات. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
+      return;
+    }
+
     setCategories(updatedCategories);
     setServices([...services, ...newServices]);
     setShowImportModal(false);
     setImportedRows([]);
     setImportFileName('');
-    alert(`تم استيراد ${newServices.length} خدمة بنجاح!`);
+    alert(`تم استيراد وحفظ ${newServices.length} خدمة مباشرة في قاعدة البيانات بنجاح!`);
   };
 
   const handleSaveService = async () => {
@@ -511,14 +517,19 @@ export function ServicesScreen({
         type: 'service'
       };
 
+      // 1. حفظ مباشر ومؤكد في قاعدة البيانات أولاً قبل التحديث المحلي (ممنوع التخزين في ذاكرة المتصفح فقط)
+      const savedInDb = await DB.saveService(savedServiceObj, settings?.salonId);
+      if (!savedInDb) {
+        alert('⛔ تعذر حفظ الخدمة في قاعدة البيانات السحابية. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
+        return;
+      }
+
+      // 2. تحديث الحالة المعروضة بعد تأكيد الحفظ الفعلي في قاعدة البيانات
       if (editingService) {
         setServices(services.map(s => s.id === editingService.id ? savedServiceObj : s));
       } else {
         setServices([...services, savedServiceObj]);
       }
-
-      // حفظ مباشر ومؤكد في قاعدة البيانات
-      await DB.saveService(savedServiceObj, settings?.salonId);
 
       setShowServiceModal(false);
       setEditingService(null);
@@ -871,8 +882,14 @@ export function ServicesScreen({
                       </td>
                       <td className="px-4 py-4 text-center">
                         <button
-                          onClick={() => {
-                            setServices(services.map(s => s.id === service.id ? { ...s, isActive: !s.isActive } : s));
+                          onClick={async () => {
+                            const updated = { ...service, isActive: !service.isActive };
+                            const savedOk = await DB.saveService(updated, settings?.salonId);
+                            if (!savedOk) {
+                              alert('⛔ تعذر تحديث حالة الخدمة في قاعدة البيانات. يرجى المحاولة مرة أخرى.');
+                              return;
+                            }
+                            setServices(services.map(s => s.id === service.id ? updated : s));
                           }}
                           className={`px-3 py-1 rounded-full text-xs font-bold transition-colors ${service.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}
                         >
