@@ -249,7 +249,7 @@ export function POSScreen({
   initialHeldInvoice?: HeldInvoice | null,
   initialEditingInvoice?: Invoice | null,
   onClearInitial?: () => void,
-  onCheckoutComplete?: (invoice: Invoice, paymentSplits: { amount: number, treasuryId: string }[], bookingId?: string) => void,
+  onCheckoutComplete?: (invoice: Invoice, paymentSplits: { amount: number, treasuryId: string }[], bookingId?: string) => Promise<{ ok: boolean; error?: string } | void> | void,
   clients: Client[],
   allSalonClients?: Client[],
   setClients: (c: Client[]) => void,
@@ -2504,7 +2504,14 @@ export function POSScreen({
     }
 
       if (onCheckoutComplete) {
-        onCheckoutComplete(newInvoice, splits, activeBookingId || initialBooking?.id);
+        const checkoutResult = await onCheckoutComplete(newInvoice, splits, activeBookingId || initialBooking?.id);
+        if (checkoutResult && checkoutResult.ok === false) {
+          alert(checkoutResult.error || 'تعذر حفظ الفاتورة في قاعدة البيانات! لم يتم اعتماد السداد، يرجى المحاولة مرة أخرى.');
+          setIsSubmittingPayment(false);
+          isSubmittingPaymentRef.current = false;
+          lastCheckoutTimestampRef.current = 0;
+          return;
+        }
       }
       setEditingInvoice(null);
 

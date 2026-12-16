@@ -3148,8 +3148,12 @@ export default function App() {
   };
 
 
-  const handleCheckoutComplete = (invoice: Invoice, paymentSplits: { amount: number, treasuryId: string }[], bookingId?: string) => {
-    if (checkReadOnlyAndWarn()) return;
+  const handleCheckoutComplete = async (
+    invoice: Invoice,
+    paymentSplits: { amount: number, treasuryId: string }[],
+    bookingId?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (checkReadOnlyAndWarn()) return { ok: false, error: 'الحساب في وضع القراءة فقط.' };
 
     // صمام أمان حاسم لمنع تكرار معالجة نفس الفاتورة عند بطء الإنترنت أو تكرار النقر
     const checkoutKey = invoice.id;
@@ -3157,7 +3161,7 @@ export default function App() {
     const lastProcessed = processedCheckoutTimestampsRef.current.get(checkoutKey);
     if (lastProcessed && (now - lastProcessed < 15000)) {
       console.warn('⚠️ تم تجاهل استدعاء سداد مكرر لنفس الفاتورة لحماية الخزينة والمخزون والعمولات:', invoice.id);
-      return;
+      return { ok: true };
     }
     processedCheckoutTimestampsRef.current.set(checkoutKey, now);
 
@@ -3558,21 +3562,9 @@ export default function App() {
       });
     }
 
-    // 1. استبدال حركات الخزينة في الـ state المحلي فوراً دون أي تكرار (تصفير الخزينة القديمة وإضافة الخزينة الجديدة)
-    setTransactions(prev => [
-      ...prev.filter(t => !isOldInvoiceTransaction(t)),
-      ...newTrxs
-    ]);
-
-    // 2. Complete and mark booking as paid if came from booking
-    if (bookingId) {
-      setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'completed', isPaid: true, invoiceId: invoice.id } : b));
-      DB.patch('bookings', bookingId, { status: 'completed', is_paid: true, invoice_id: invoice.id });
-    }
-
-    // 3. حفظ تسلسلي صارم في Supabase: حذف الحركات القديمة أولاً بالكامل ثم حفظ الفاتورة والحركات الجديدة لمنع أي تداخل أو ازدواجية
-    (async () => {
-      try {
+    // 1. حفظ الفاتورة وحركات الخزينة في Supabase بشكل متسلسل وصارم أولاً قبل اعتماد السداد أو إغلاق الحجز
+    try {
+      if (isEditing) {
         if (oldTrxIds.length > 0) {
           await DB.deleteTransactionsByIds(oldTrxIds);
         }
@@ -3582,14 +3574,47 @@ export default function App() {
           settings.salonId,
           { markAsDeleted: false }
         );
-        await DB.saveInvoice(invoiceWithBranch, settings.salonId);
-        if (newTrxs.length > 0) {
-          await DB.saveTransactions(newTrxs, settings.salonId);
-        }
-      } catch (err) {
-        console.error('DB checkout persistence error:', err);
       }
-    })();
+
+      const savedInvoice = await DB.saveInvoice(invoiceWithBranch, settings.salonId);
+      if (!savedInvoice) {
+        // التراجع عن قفل التكرار وعن الإضافة المحلية في حال فشل الحفظ بقاعدة البيانات
+        processedCheckoutTimestampsRef.current.delete(checkoutKey);
+        if (!existingOldInvoice) {
+          setInvoices(prev => prev.filter(i => i.id !== invoiceWithBranch.id));
+        }
+        return {
+          ok: false,
+          error: 'تعذر حفظ الفاتورة في قاعدة البيانات (انقطاع أو بطء في الاتصال)! لم يتم إغلاق الحجز أو اعتماد السداد. يرجى المحاولة مرة أخرى.'
+        };
+      }
+
+      if (newTrxs.length > 0) {
+        await DB.saveTransactions(newTrxs, settings.salonId);
+      }
+    } catch (err: any) {
+      console.error('DB checkout persistence error:', err);
+      processedCheckoutTimestampsRef.current.delete(checkoutKey);
+      if (!existingOldInvoice) {
+        setInvoices(prev => prev.filter(i => i.id !== invoiceWithBranch.id));
+      }
+      return {
+        ok: false,
+        error: 'حدث خطأ أثناء حفظ الفاتورة في قاعدة البيانات. لم يتم إغلاق الحجز — يرجى المحاولة مرة أخرى.'
+      };
+    }
+
+    // 2. استبدال حركات الخزينة في الـ state المحلي فوراً بعد نجاح الحفظ الفعلي في قاعدة البيانات
+    setTransactions(prev => [
+      ...prev.filter(t => !isOldInvoiceTransaction(t)),
+      ...newTrxs
+    ]);
+
+    // 3. لا يتم إغلاق الحجز وتحويله إلى "مكتمل" إلا بعد التأكد 100% من حفظ الفاتورة في قاعدة البيانات
+    if (bookingId) {
+      setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, status: 'completed', isPaid: true, invoiceId: invoice.id } : b));
+      await DB.patch('bookings', bookingId, { status: 'completed', is_paid: true, invoice_id: invoice.id });
+    }
 
     // 5. إرسال الفاتورة للعميل عبر الواتساب تلقائياً إذا كان الخيار مفعلاً
     if (settings.whatsappEnabled !== false && settings.whatsappSettings?.sendInvoiceToClient) {
@@ -3634,6 +3659,7 @@ export default function App() {
 
     setActiveBookingForPOS(null);
     setActiveEditingInvoiceForPOS(null);
+    return { ok: true };
   };
 
 

@@ -2099,7 +2099,6 @@ export const DB = {
         original_deferred_date: inv.originalDeferredDate || inv.original_deferred_date || null,
         payments_history: inv.paymentsHistory || inv.payments_history || [],
         created_by: effectiveCreatedBy,
-        created_by_id: effectiveCreatedById,
         updated_by: effectiveUpdatedBy,
         updated_by_name: effectiveUpdatedByName,
         updated_by_id: effectiveUpdatedById,
@@ -2107,8 +2106,9 @@ export const DB = {
       };
 
       let retries = 0;
+      let networkRetries = 0;
       let lastError: any = null;
-      while (retries < 6) {
+      while (retries < 12) {
         let { error } = await client.from('invoices').upsert(snap, { onConflict: 'id' });
         if (!error) {
           lastError = null;
@@ -2156,6 +2156,16 @@ export const DB = {
         if (error.code === '23514' || errMsg.includes('check constraint') || errMsg.includes('invoices_status_check') || errMsg.includes('status')) {
           console.warn('DB.saveInvoice status check constraint violation on DB, falling back status to completed while preserving deferred debt data...');
           snap.status = 'completed';
+          retries++;
+          continue;
+        }
+
+        // إعادة محاولة تلقائية في حالة أخطاء الشبكة المؤقتة أو بطء الاتصال
+        if (networkRetries < 3) {
+          networkRetries++;
+          const waitMs = networkRetries * 700;
+          console.warn(`DB.saveInvoice transient error (${errMsg}), retrying attempt ${networkRetries}/3 after ${waitMs}ms...`);
+          await new Promise(resolve => setTimeout(resolve, waitMs));
           retries++;
           continue;
         }
