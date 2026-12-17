@@ -757,21 +757,18 @@ export function InvoicesScreen({
         // قيد الكاشير الصارم: يرى فقط الفواتير المنشأة في الوردية الحالية المفتوحة
         if (!isInvoiceInCurrentShift(inv)) return false;
       } else {
-        // فحص التواريخ للإدارة والمالك مع شمول تاريخ الإنشاء لمنع اختفاء فواتير اليوم
+        // فحص التواريخ للإدارة والمالك بدقة (تطابق نفس التاريخ مع النطاقين من وإلى معاً)
         const invDateStr = getInvoiceLocalDateStr(inv);
         const invSettledDateStr = ((inv as any).settledAt || '').split('T')[0];
-        const invCreatedDateStr = ((inv as any).createdAt || (inv as any).created_at || '').split('T')[0];
-        if (dateFrom) {
-          const matchesFrom = invDateStr >= dateFrom || 
-                              (invSettledDateStr && invSettledDateStr >= dateFrom) ||
-                              (invCreatedDateStr && invCreatedDateStr >= dateFrom);
-          if (!matchesFrom) return false;
-        }
-        if (dateTo) {
-          const matchesTo = invDateStr <= dateTo || 
-                            (invSettledDateStr && invSettledDateStr <= dateTo) ||
-                            (invCreatedDateStr && invCreatedDateStr <= dateTo);
-          if (!matchesTo) return false;
+        const isDateInRange = (d?: string) => {
+          if (!d) return false;
+          if (dateFrom && d < dateFrom) return false;
+          if (dateTo && d > dateTo) return false;
+          return true;
+        };
+        if (dateFrom || dateTo) {
+          const matchesRange = isDateInRange(invDateStr) || (Boolean(invSettledDateStr) && isDateInRange(invSettledDateStr));
+          if (!matchesRange) return false;
         }
       }
       
@@ -1179,8 +1176,8 @@ export function InvoicesScreen({
         </div>
       )}
 
-      {/* Table Container with Increased Height & Horizontal Scroll */}
-      <div className="flex-1 min-h-[520px] lg:min-h-[640px] bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col min-h-0">
+      {/* Table Container with Responsive Height & Horizontal Scroll */}
+      <div className="flex-1 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
         {/* Horizontal Navigation Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2 bg-slate-100/90 border-b border-slate-200 text-xs font-bold text-slate-700 shrink-0">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -1624,7 +1621,7 @@ export function InvoicesScreen({
         </div>
 
         {/* Pagination Controls Bar */}
-        <div className="border-t border-slate-200 bg-slate-50/80 px-6 py-3.5 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs font-bold text-slate-600">
+        <div className="border-t border-slate-200 bg-slate-50/80 px-4 sm:px-6 py-2.5 shrink-0 flex flex-col sm:flex-row justify-between items-center gap-2.5 text-xs font-bold text-slate-600">
           <div className="flex flex-wrap items-center gap-2">
             <span>عرض</span>
             <select
