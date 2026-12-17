@@ -2129,15 +2129,52 @@ export const DB = {
           continue;
         }
 
-        // معالجة قيود المفاتيح الأجنبية client_id و branch_id
+        // معالجة قيود المفاتيح الأجنبية الاختيارية (client_id, branch_id, booking_id, shift_id, إلخ)
         if (error.code === '23503') {
-          if (errMsg.includes('client_id') || error.details?.includes('clients')) {
+          let clearedAnyFk = false;
+          const details = error.details || '';
+          if (snap.client_id && (errMsg.includes('client_id') || details.includes('clients'))) {
             console.warn('DB.saveInvoice FK warning on client_id, retrying with client_id = null');
             snap.client_id = null;
+            clearedAnyFk = true;
           }
-          if (errMsg.includes('branch_id') || error.details?.includes('branches')) {
+          if (snap.branch_id && (errMsg.includes('branch_id') || details.includes('branches'))) {
             console.warn('DB.saveInvoice FK warning on branch_id, retrying with branch_id = null');
             snap.branch_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.booking_id && (errMsg.includes('booking_id') || details.includes('bookings'))) {
+            console.warn('DB.saveInvoice FK warning on booking_id, retrying with booking_id = null');
+            snap.booking_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.shift_id && (errMsg.includes('shift_id') || details.includes('shifts'))) {
+            console.warn('DB.saveInvoice FK warning on shift_id, retrying with shift_id = null');
+            snap.shift_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.original_invoice_id && (errMsg.includes('original_invoice_id') || details.includes('invoices'))) {
+            snap.original_invoice_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.related_complaint_id && errMsg.includes('related_complaint_id')) {
+            snap.related_complaint_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.cashier_id && (errMsg.includes('cashier_id') || details.includes('users'))) {
+            snap.cashier_id = null;
+            clearedAnyFk = true;
+          }
+          if (snap.updated_by_id && (errMsg.includes('updated_by_id') || details.includes('users'))) {
+            snap.updated_by_id = null;
+            clearedAnyFk = true;
+          }
+          if (!clearedAnyFk) {
+            // Fallback: clear all nullable optional FKs if constraint name didn't match above
+            snap.client_id = null;
+            snap.booking_id = null;
+            snap.original_invoice_id = null;
+            snap.related_complaint_id = null;
           }
           retries++;
           continue;
@@ -2145,9 +2182,12 @@ export const DB = {
 
         // معالجة خطأ نوع UUID غير الصحيح (22P02)
         if (error.code === '22P02') {
-          console.warn('DB.saveInvoice 22P02 warning on UUID, retrying with client_id = null and sanitizing branch_id');
-          snap.client_id = null;
-          if (snap.branch_id && !UUID_REGEX.test(snap.branch_id)) snap.branch_id = null;
+          console.warn('DB.saveInvoice 22P02 warning on UUID, sanitizing optional UUID fields');
+          if (snap.client_id && !UUID_REGEX.test(String(snap.client_id))) snap.client_id = null;
+          if (snap.branch_id && !UUID_REGEX.test(String(snap.branch_id))) snap.branch_id = null;
+          if (snap.cashier_id && !UUID_REGEX.test(String(snap.cashier_id))) snap.cashier_id = null;
+          if (snap.updated_by_id && !UUID_REGEX.test(String(snap.updated_by_id))) snap.updated_by_id = null;
+          if (snap.booking_id && !UUID_REGEX.test(String(snap.booking_id))) snap.booking_id = null;
           retries++;
           continue;
         }
