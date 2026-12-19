@@ -143,7 +143,7 @@ export interface DayTimesheetRow {
   dailyRate: number;
   checkIn: string | null;
   checkOut: string | null;
-  status: 'regular' | 'absent' | 'weekly_off' | 'paid_leave' | 'unpaid_leave' | 'terminated' | 'mission';
+  status: 'regular' | 'absent' | 'weekly_off' | 'paid_leave' | 'unpaid_leave' | 'quarter_day_leave' | 'half_day_leave' | 'terminated' | 'mission';
   statusLabel: string;
   hasManualOrDeviceLog?: boolean;
   permissionStart?: string;
@@ -1139,6 +1139,24 @@ export function HRScreen({
             status = 'paid_leave';
             statusLabel = 'إجازة براتب';
             absenceDeduction = 0;
+          } else if (leave.type === 'quarter_day') {
+            status = 'quarter_day_leave';
+            statusLabel = 'إجازة ربع يوم';
+            absenceDeduction = 0;
+            delayDeduction = 0;
+            if (override.checkIn) checkIn = `${override.checkIn}:00`;
+            else if (checkInLog?.timestamp) checkIn = `${extractTime(checkInLog.timestamp)}:00`;
+            if (override.checkOut) checkOut = `${override.checkOut}:00`;
+            else if (checkOutLog?.timestamp) checkOut = `${extractTime(checkOutLog.timestamp)}:00`;
+          } else if (leave.type === 'half_day') {
+            status = 'half_day_leave';
+            statusLabel = 'إجازة نصف يوم';
+            absenceDeduction = 0;
+            delayDeduction = 0;
+            if (override.checkIn) checkIn = `${override.checkIn}:00`;
+            else if (checkInLog?.timestamp) checkIn = `${extractTime(checkInLog.timestamp)}:00`;
+            if (override.checkOut) checkOut = `${override.checkOut}:00`;
+            else if (checkOutLog?.timestamp) checkOut = `${extractTime(checkOutLog.timestamp)}:00`;
           } else {
             status = 'unpaid_leave';
             statusLabel = 'إجازة بدون راتب';
@@ -1448,6 +1466,10 @@ export function HRScreen({
         let earnedDaily = dailyRate;
         if (status === 'unpaid_leave' || status === 'terminated' || (status === 'weekly_off' && !isWeeklyOffPaid)) {
           earnedDaily = 0;
+        } else if (status === 'quarter_day_leave') {
+          earnedDaily = Number((dailyRate * 0.75).toFixed(2));
+        } else if (status === 'half_day_leave') {
+          earnedDaily = Number((dailyRate * 0.5).toFixed(2));
         }
 
         // Calculate Daily Target & Commission dynamically per salon policy & employee settings
@@ -1611,6 +1633,10 @@ export function HRScreen({
         let earnedDaily = r.dailyRate;
         if (r.status === 'unpaid_leave' || r.status === 'terminated' || (r.status === 'weekly_off' && !isWeeklyOffPaid)) {
           earnedDaily = 0;
+        } else if (r.status === 'quarter_day_leave') {
+          earnedDaily = Number((r.dailyRate * 0.75).toFixed(2));
+        } else if (r.status === 'half_day_leave') {
+          earnedDaily = Number((r.dailyRate * 0.5).toFixed(2));
         }
 
         if (r.status === 'absent') {
@@ -1765,9 +1791,14 @@ export function HRScreen({
     const weeklyOffDays = empRows.filter(r => r.status === 'weekly_off').length;
 
     const isWeeklyOffPaid = hrConfig.weeklyOffPaidType ? (hrConfig.weeklyOffPaidType === 'paid') : (hrConfig.weeklyOffPaid !== false);
-    const earnedBaseSalary = empRows
-      .filter(r => r.status === 'regular' || r.status === 'paid_leave' || r.status === 'absent' || (r.status === 'weekly_off' && isWeeklyOffPaid))
-      .reduce((sum, r) => sum + r.dailyRate, 0);
+    const earnedBaseSalary = empRows.reduce((sum, r) => {
+      if (r.status === 'regular' || r.status === 'paid_leave' || r.status === 'absent' || r.status === 'mission' || (r.status === 'weekly_off' && isWeeklyOffPaid)) {
+        return sum + r.dailyRate;
+      }
+      if (r.status === 'quarter_day_leave') return sum + Number((r.dailyRate * 0.75).toFixed(2));
+      if (r.status === 'half_day_leave') return sum + Number((r.dailyRate * 0.5).toFixed(2));
+      return sum;
+    }, 0);
 
     const slipTargetCalc = calculateEmployeeTargetCommission({
       employee: emp,
@@ -1785,7 +1816,7 @@ export function HRScreen({
       employee: emp,
       periodLabel: viewMode === 'single_day' ? selectedSingleDay : `${startDate} إلى ${endDate}`,
       monthlySalary: emp.baseSalary || 0,
-      dailyRate: emp.baseSalary > 0 ? emp.baseSalary / getDaysInMonth(selectedMonth) : 0,
+      dailyRate: computeEmployeeDailyRate(emp, emp.baseSalary || 0, getDaysInMonth(selectedMonth)),
       earnedBaseSalary,
       presentDays,
       absenceDays,
@@ -2836,7 +2867,7 @@ export function HRScreen({
   const [leaveEmpId, setLeaveEmpId] = useState('');
   const [leaveStartDate, setLeaveStartDate] = useState(now.toISOString().split('T')[0]);
   const [leaveEndDate, setLeaveEndDate] = useState(now.toISOString().split('T')[0]);
-  const [leaveType, setLeaveType] = useState<'paid' | 'unpaid'>('paid');
+  const [leaveType, setLeaveType] = useState<'paid' | 'unpaid' | 'quarter_day' | 'half_day'>('paid');
   const [leaveReason, setLeaveReason] = useState('إجازة اعتيادية سنوية');
   const [isSavingLeave, setIsSavingLeave] = useState(false);
 
@@ -2895,14 +2926,22 @@ export function HRScreen({
     try {
       setIsSavingLeave(true);
 
+      const defaultLeaveLabel = leaveType === 'paid'
+        ? 'إجازة مدفوعة الأجر'
+        : leaveType === 'quarter_day'
+          ? 'إجازة ربع يوم'
+          : leaveType === 'half_day'
+            ? 'إجازة نصف يوم'
+            : 'إجازة بدون أجر';
+
       const newLeaveRecord: EmployeeLeaveRecord = {
         id: 'LEV-' + Math.random().toString(36).substring(2, 9).toUpperCase(),
         startDate: leaveStartDate,
         endDate: leaveEndDate,
         type: leaveType,
         daysCount: leaveDaysCount,
-        reason: leaveReason.trim() || (leaveType === 'paid' ? 'إجازة مدفوعة الأجر' : 'إجازة بدون أجر'),
-        note: leaveReason.trim() || (leaveType === 'paid' ? 'إجازة مدفوعة الأجر' : 'إجازة بدون أجر'),
+        reason: leaveReason.trim() || defaultLeaveLabel,
+        note: leaveReason.trim() || defaultLeaveLabel,
         createdAt: new Date().toISOString(),
         approvedBy: currentUser?.name || 'مدير النظام'
       };
@@ -2919,11 +2958,15 @@ export function HRScreen({
       setEmployees(employees.map(e => e.id === targetEmp.id ? updatedEmp : e));
       setShowLeaveModal(false);
 
-      const totalValue = leaveType === 'paid' 
-        ? (computeEmployeeDailyRate(targetEmp, Number(targetEmp?.baseSalary || 0), 30) * leaveDaysCount).toFixed(2)
-        : '0.00';
+      const leaveTypeSummary = leaveType === 'paid'
+        ? 'مدفوعة الأجر (يتم احتساب الراتب كاملاً)'
+        : leaveType === 'quarter_day'
+          ? 'إجازة ربع يوم (خصم ربع راتب اليوم الأساسي فقط مع الحفاظ على العمولات والأوفرتايم)'
+          : leaveType === 'half_day'
+            ? 'إجازة نصف يوم (خصم نصف راتب اليوم الأساسي فقط مع الحفاظ على العمولات والأوفرتايم)'
+            : 'بدون أجر (خصم اليومية دون جزاء غياب)';
 
-      alert(`تم تسجيل وتطبيق الإجازة بنجاح!\n• الموظف: ${targetEmp.name}\n• المدة: ${leaveDaysCount} يوم (من ${leaveStartDate} إلى ${leaveEndDate})\n• النوع: ${leaveType === 'paid' ? 'مدفوعة الأجر (يتم احتساب الراتب)' : 'بدون أجر (خصم اليومية دون جزاء غياب)'}\n• تم توزيعها تلقائياً على التايم شيت.`);
+      alert(`تم تسجيل وتطبيق الإجازة بنجاح!\n• الموظف: ${targetEmp.name}\n• المدة: ${leaveDaysCount} يوم (من ${leaveStartDate} إلى ${leaveEndDate})\n• النوع: ${leaveTypeSummary}\n• تم توزيعها تلقائياً على التايم شيت.`);
     } catch (err: any) {
       console.error('Error saving leave:', err);
       alert('حدث خطأ أثناء تسجيل الإجازة: ' + (err?.message || 'خطأ غير معروف'));
@@ -3120,9 +3163,14 @@ export function HRScreen({
     return activeEmployees.map(emp => {
       const empRows = timesheetRows.filter(r => r.employee.id === emp.id);
       const isWeeklyOffPaid = hrConfig.weeklyOffPaidType ? (hrConfig.weeklyOffPaidType === 'paid') : (hrConfig.weeklyOffPaid !== false);
-      const earnedBaseSalary = empRows
-        .filter(r => r.status === 'regular' || r.status === 'paid_leave' || r.status === 'absent' || (r.status === 'weekly_off' && isWeeklyOffPaid))
-        .reduce((sum, r) => sum + r.dailyRate, 0);
+      const earnedBaseSalary = empRows.reduce((sum, r) => {
+        if (r.status === 'regular' || r.status === 'paid_leave' || r.status === 'absent' || r.status === 'mission' || (r.status === 'weekly_off' && isWeeklyOffPaid)) {
+          return sum + r.dailyRate;
+        }
+        if (r.status === 'quarter_day_leave') return sum + Number((r.dailyRate * 0.75).toFixed(2));
+        if (r.status === 'half_day_leave') return sum + Number((r.dailyRate * 0.5).toFixed(2));
+        return sum;
+      }, 0);
       const presentDaysCount = empRows.filter(r => r.status === 'regular').length;
       const totalWorkRevenue = empRows.reduce((sum, r) => sum + r.workRevenue, 0);
       const totalCommissions = empRows.reduce((sum, r) => sum + r.commissionAmount, 0);
@@ -4714,7 +4762,7 @@ export function HRScreen({
                 const isOff = row.status === 'weekly_off';
                 const isAbsent = row.status === 'absent';
                 const isTerminated = row.status === 'terminated';
-                const isLeave = row.status === 'paid_leave' || row.status === 'unpaid_leave';
+                const isLeave = row.status === 'paid_leave' || row.status === 'unpaid_leave' || row.status === 'quarter_day_leave' || row.status === 'half_day_leave';
                 const isMission = row.status === 'mission';
 
                 return (
@@ -7517,6 +7565,38 @@ export function HRScreen({
 
                   <button
                     type="button"
+                    onClick={() => setLeaveType('quarter_day')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-center gap-1 text-center ${
+                      leaveType === 'quarter_day'
+                        ? 'bg-cyan-600 text-white shadow-sm ring-2 ring-cyan-600 ring-offset-1'
+                        : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-cyan-300"></span>
+                      <span>إجازة ربع يوم</span>
+                    </span>
+                    <span className="text-[10px] font-normal opacity-90">خصم ربع راتب اليوم الأساسي فقط</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setLeaveType('half_day')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-center gap-1 text-center ${
+                      leaveType === 'half_day'
+                        ? 'bg-indigo-600 text-white shadow-sm ring-2 ring-indigo-600 ring-offset-1'
+                        : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-indigo-300"></span>
+                      <span>إجازة نصف يوم</span>
+                    </span>
+                    <span className="text-[10px] font-normal opacity-90">خصم نصف راتب اليوم الأساسي فقط</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setLeaveType('unpaid')}
                     className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer flex flex-col items-center gap-1 text-center ${
                       leaveType === 'unpaid'
@@ -7534,31 +7614,46 @@ export function HRScreen({
               </div>
 
               {/* Live Financial Impact Details Box */}
-              {selectedLeaveEmp && (
+              {selectedLeaveEmp && (() => {
+                const empDaily = computeEmployeeDailyRate(selectedLeaveEmp, Number(selectedLeaveEmp.baseSalary || 0), 30);
+                return (
                 <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2 text-xs">
                   <div className="flex justify-between items-center text-slate-600">
                     <span>أجر اليوم للموظف:</span>
                     <span className="font-mono font-bold text-slate-900">
-                      {computeEmployeeDailyRate(selectedLeaveEmp, Number(selectedLeaveEmp.baseSalary || 0), 30).toFixed(2)} {settings.currency}
+                      {empDaily.toFixed(2)} {settings.currency}
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600">
                     <span>الأثر المالي المتوقع في التايم شيت:</span>
-                    <span className={`font-mono font-bold ${leaveType === 'paid' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {leaveType === 'paid' 
-                        ? `+${(computeEmployeeDailyRate(selectedLeaveEmp, Number(selectedLeaveEmp.baseSalary || 0), 30) * leaveDaysCount).toFixed(2)} ${settings.currency} (مدفوع)`
-                        : `0.00 ${settings.currency} (غير مدفوع مع إعفاء من جزاء الغياب)`
+                    <span className={`font-mono font-bold ${
+                      leaveType === 'paid' ? 'text-emerald-700' :
+                      leaveType === 'quarter_day' ? 'text-cyan-700' :
+                      leaveType === 'half_day' ? 'text-indigo-700' : 'text-amber-700'
+                    }`}>
+                      {leaveType === 'paid'
+                        ? `+${(empDaily * leaveDaysCount).toFixed(2)} ${settings.currency} (مدفوع بالكامل)`
+                        : leaveType === 'quarter_day'
+                          ? `+${(empDaily * 0.75 * leaveDaysCount).toFixed(2)} ${settings.currency} (خصم ربع اليومية: -${(empDaily * 0.25 * leaveDaysCount).toFixed(2)})`
+                          : leaveType === 'half_day'
+                            ? `+${(empDaily * 0.5 * leaveDaysCount).toFixed(2)} ${settings.currency} (خصم نصف اليومية: -${(empDaily * 0.5 * leaveDaysCount).toFixed(2)})`
+                            : `0.00 ${settings.currency} (غير مدفوع مع إعفاء من جزاء الغياب)`
                       }
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200">
-                    {leaveType === 'paid' 
+                    {leaveType === 'paid'
                       ? 'سيتم إدراج الأيام في التايم شيت بحالة "إجازة براتب"، ولا يتم تطبيق أي خصومات غياب أو تأخير عليها.'
-                      : 'سيتم إدراج الأيام في التايم شيت بحالة "إجازة بدون راتب"، ولا يتم احتساب راتب ولا جزاء غياب (الصافي = 0).'
+                      : leaveType === 'quarter_day'
+                        ? 'سيتم إدراج الأيام بحالة "إجازة ربع يوم" مع خصم ربع راتب اليوم الأساسي فقط، دون المساس بالعمولات أو الأوفرتايم أو أي مستحقات أخرى.'
+                        : leaveType === 'half_day'
+                          ? 'سيتم إدراج الأيام بحالة "إجازة نصف يوم" مع خصم نصف راتب اليوم الأساسي فقط، دون المساس بالعمولات أو الأوفرتايم أو أي مستحقات أخرى.'
+                          : 'سيتم إدراج الأيام في التايم شيت بحالة "إجازة بدون راتب"، ولا يتم احتساب راتب ولا جزاء غياب (الصافي = 0).'
                     }
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Reason / Notes */}
               <div>
@@ -7656,9 +7751,14 @@ export function HRScreen({
                             كود: {emp.fingerprintCode || emp.id}
                           </span>
                           <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                            leave.type === 'paid' ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'
+                            leave.type === 'paid' ? 'bg-sky-100 text-sky-800' :
+                            leave.type === 'quarter_day' ? 'bg-cyan-100 text-cyan-800' :
+                            leave.type === 'half_day' ? 'bg-indigo-100 text-indigo-800' :
+                            'bg-amber-100 text-amber-800'
                           }`}>
-                            {leave.type === 'paid' ? 'مدفوعة الأجر' : 'بدون أجر'}
+                            {leave.type === 'paid' ? 'مدفوعة الأجر' :
+                             leave.type === 'quarter_day' ? 'إجازة ربع يوم' :
+                             leave.type === 'half_day' ? 'إجازة نصف يوم' : 'بدون أجر'}
                           </span>
                         </div>
 

@@ -296,7 +296,7 @@ export function EmployeesScreen({
   const [advanceForm, setAdvanceForm] = useState({ amount: 0, treasuryId: settings.treasuries[0]?.id || '', note: '', date: defaultDate });
   const [penaltyForm, setPenaltyForm] = useState({ type: 'penalty_cash' as 'penalty_cash'|'penalty_days', amount: 0, days: 0, note: '', date: defaultDate });
   const [bonusForm, setBonusForm] = useState({ amount: 0, note: '', date: defaultDate });
-  const [leaveForm, setLeaveForm] = useState({ startDate: defaultDate, endDate: defaultDate, type: 'paid' as 'paid'|'unpaid'|'termination', note: '' });
+  const [leaveForm, setLeaveForm] = useState({ startDate: defaultDate, endDate: defaultDate, type: 'paid' as 'paid'|'unpaid'|'quarter_day'|'half_day'|'termination', note: '' });
   
   // Salary Increment Form
   const [salaryIncreaseForm, setSalaryIncreaseForm] = useState({ newSalary: 0, date: defaultDate, reason: 'زيادة دورية' });
@@ -1086,14 +1086,21 @@ export function EmployeesScreen({
         const s = new Date(leaveForm.startDate);
         const e = new Date(leaveForm.endDate);
         const days = Math.max(1, Math.round((e.getTime() - s.getTime()) / (1000 * 3600 * 24)) + 1);
+        const defaultLeaveLabel = leaveForm.type === 'paid'
+          ? 'إجازة مدفوعة الأجر'
+          : leaveForm.type === 'quarter_day'
+            ? 'إجازة ربع يوم'
+            : leaveForm.type === 'half_day'
+              ? 'إجازة نصف يوم'
+              : 'إجازة بدون أجر';
         const record: EmployeeLeaveRecord = {
           id: 'LEV-' + Math.random().toString(36).substring(2, 9).toUpperCase(),
           startDate: leaveForm.startDate,
           endDate: leaveForm.endDate,
           type: leaveForm.type,
           daysCount: days,
-          reason: leaveForm.note || (leaveForm.type === 'paid' ? 'إجازة مدفوعة الأجر' : 'إجازة بدون أجر'),
-          note: leaveForm.note || (leaveForm.type === 'paid' ? 'إجازة مدفوعة الأجر' : 'إجازة بدون أجر'),
+          reason: leaveForm.note || defaultLeaveLabel,
+          note: leaveForm.note || defaultLeaveLabel,
           createdAt: new Date().toISOString(),
           approvedBy: currentUser?.name || 'مدير النظام'
         };
@@ -3489,6 +3496,8 @@ export function EmployeesScreen({
                       className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-sky-600"
                     >
                       <option value="paid">إجازة مدفوعة الأجر (يستحق راتب الأيام بالكامل)</option>
+                      <option value="quarter_day">إجازة ربع يوم (خصم ربع راتب اليوم الأساسي فقط)</option>
+                      <option value="half_day">إجازة نصف يوم (خصم نصف راتب اليوم الأساسي فقط)</option>
                       <option value="unpaid">إجازة بدون راتب (خصم اليومية مع إعفاء من جزاء الغياب)</option>
                     </select>
                   </div>
@@ -3501,8 +3510,18 @@ export function EmployeesScreen({
                       </div>
                       <div className="flex justify-between items-center text-slate-600">
                         <span>الأثر المالي في التايم شيت:</span>
-                        <span className={`font-mono font-bold ${leaveForm.type === 'paid' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          {leaveForm.type === 'paid' ? `+${paidTotalValue} ${settings.currency} (مدفوع بالكامل)` : `0.00 ${settings.currency} (غير مدفوع وبدون جزاء)`}
+                        <span className={`font-mono font-bold ${
+                          leaveForm.type === 'paid' ? 'text-emerald-700' :
+                          leaveForm.type === 'quarter_day' ? 'text-sky-700' :
+                          leaveForm.type === 'half_day' ? 'text-indigo-700' : 'text-amber-700'
+                        }`}>
+                          {leaveForm.type === 'paid'
+                            ? `+${paidTotalValue} ${settings.currency} (مدفوع بالكامل)`
+                            : leaveForm.type === 'quarter_day'
+                              ? `+${(Number(dailyRate || 0) * 0.75 * daysCount).toFixed(2)} ${settings.currency} (خصم ربع اليومية: -${(Number(dailyRate || 0) * 0.25 * daysCount).toFixed(2)})`
+                              : leaveForm.type === 'half_day'
+                                ? `+${(Number(dailyRate || 0) * 0.5 * daysCount).toFixed(2)} ${settings.currency} (خصم نصف اليومية: -${(Number(dailyRate || 0) * 0.5 * daysCount).toFixed(2)})`
+                                : `0.00 ${settings.currency} (غير مدفوع وبدون جزاء)`}
                         </span>
                       </div>
                     </div>

@@ -462,7 +462,7 @@ export interface EmployeeLeaveRecord {
   id: string;
   startDate: string;
   endDate: string;
-  type: 'paid' | 'unpaid' | 'termination';
+  type: 'paid' | 'unpaid' | 'quarter_day' | 'half_day' | 'termination';
   note: string;
   daysCount?: number;
   reason?: string;
