@@ -74,10 +74,25 @@ export function EmployeesScreen({
 }) {
   // Main Active Sub-Tab
   const [activeSubTab, setActiveSubTab] = useState<
-    'list' | 'timesheet' | 'tips' | 'fingerprint_logs' | 'salary_history' | 'shift_schedule_history' | 'end_of_service' | 'permissions' | 'hr_settings' | 'analytics'
+    'list' | 'timesheet' | 'tips' | 'fingerprint_logs' | 'salary_history' | 'shift_schedule_history' | 'end_of_service' | 'permissions' | 'leaves' | 'hr_settings' | 'analytics'
   >('list');
 
   const [salaryTabMode, setSalaryTabMode] = useState<'disbursements' | 'increments'>('disbursements');
+
+  // Leaves Log Sub-Tab Filters & Edit State
+  const [leavesSearch, setLeavesSearch] = useState('');
+  const [leavesEmpFilter, setLeavesEmpFilter] = useState('all');
+  const [leavesTypeFilter, setLeavesTypeFilter] = useState<'all' | 'paid' | 'quarter_day' | 'half_day' | 'unpaid'>('all');
+  const [leavesDateFrom, setLeavesDateFrom] = useState('');
+  const [leavesDateTo, setLeavesDateTo] = useState('');
+  const [editingLeaveTarget, setEditingLeaveTarget] = useState<{ empId: string; empName: string; record: EmployeeLeaveRecord } | null>(null);
+  const [editLeaveForm, setEditLeaveForm] = useState({
+    startDate: '',
+    endDate: '',
+    type: 'paid' as 'paid' | 'unpaid' | 'quarter_day' | 'half_day',
+    note: ''
+  });
+  const [isSavingLeaveEdit, setIsSavingLeaveEdit] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1416,6 +1431,18 @@ export function EmployeesScreen({
             >
               <CalendarMinus size={15} />
               <span>أذونات الاستئذان</span>
+            </button>
+          )}
+
+          {(canAccessHR || canManageLeaves) && (
+            <button
+              onClick={() => setActiveSubTab('leaves')}
+              className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                activeSubTab === 'leaves' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calendar size={15} />
+              <span>سجل الإجازات</span>
             </button>
           )}
 
@@ -3144,6 +3171,408 @@ export function EmployeesScreen({
           </div>
         </div>
       )}
+
+      {/* SUB-TAB 5B: LEAVES LOG (سجل الإجازات - تصفية وبحث وتعديل وحذف بدون مربعات إحصائية) */}
+      {activeSubTab === 'leaves' && (() => {
+        const allLeavesRows = employees
+          .flatMap(emp =>
+            (emp.leaveRecords || []).map(lr => ({
+              emp,
+              leave: lr
+            }))
+          )
+          .filter(({ emp, leave }) => {
+            if (leavesEmpFilter !== 'all' && emp.id !== leavesEmpFilter) return false;
+            if (leavesTypeFilter !== 'all' && leave.type !== leavesTypeFilter) return false;
+            if (leavesDateFrom && (leave.endDate || leave.startDate) < leavesDateFrom) return false;
+            if (leavesDateTo && leave.startDate > leavesDateTo) return false;
+            if (leavesSearch.trim()) {
+              const q = leavesSearch.trim().toLowerCase();
+              const nameMatch = (emp.name || '').toLowerCase().includes(q);
+              const codeMatch = String(emp.fingerprintCode || emp.id || '').toLowerCase().includes(q);
+              const noteMatch = String(leave.note || leave.reason || '').toLowerCase().includes(q);
+              if (!nameMatch && !codeMatch && !noteMatch) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => (b.leave.startDate || '').localeCompare(a.leave.startDate || ''));
+
+        const hasActiveLeavesFilter =
+          leavesSearch.trim() !== '' ||
+          leavesEmpFilter !== 'all' ||
+          leavesTypeFilter !== 'all' ||
+          leavesDateFrom !== '' ||
+          leavesDateTo !== '';
+
+        const handleOpenEditLeave = (emp: Employee, leave: EmployeeLeaveRecord) => {
+          setEditingLeaveTarget({ empId: emp.id, empName: emp.name, record: leave });
+          setEditLeaveForm({
+            startDate: leave.startDate,
+            endDate: leave.endDate,
+            type: (leave.type === 'paid' || leave.type === 'quarter_day' || leave.type === 'half_day' || leave.type === 'unpaid')
+              ? leave.type
+              : 'paid',
+            note: leave.note || leave.reason || ''
+          });
+        };
+
+        const handleSaveEditedLeave = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!editingLeaveTarget || isSavingLeaveEdit) return;
+          if (!editLeaveForm.startDate || !editLeaveForm.endDate) {
+            alert('يرجى تحديد تاريخ بداية ونهاية الإجازة.');
+            return;
+          }
+          if (editLeaveForm.startDate > editLeaveForm.endDate) {
+            alert('تاريخ النهاية لا يمكن أن يكون قبل تاريخ البداية.');
+            return;
+          }
+          const targetEmp = employees.find(emp => emp.id === editingLeaveTarget.empId);
+          if (!targetEmp) return;
+
+          setIsSavingLeaveEdit(true);
+          try {
+            const s = new Date(editLeaveForm.startDate);
+            const en = new Date(editLeaveForm.endDate);
+            const days = Math.max(1, Math.round((en.getTime() - s.getTime()) / (1000 * 3600 * 24)) + 1);
+            const fallbackLabel =
+              editLeaveForm.type === 'paid' ? 'إجازة مدفوعة الأجر' :
+              editLeaveForm.type === 'quarter_day' ? 'إجازة ربع يوم' :
+              editLeaveForm.type === 'half_day' ? 'إجازة نصف يوم' : 'إجازة بدون أجر';
+
+            const updatedEmp: Employee = {
+              ...targetEmp,
+              leaveRecords: (targetEmp.leaveRecords || []).map(lr =>
+                lr.id === editingLeaveTarget.record.id
+                  ? {
+                      ...lr,
+                      startDate: editLeaveForm.startDate,
+                      endDate: editLeaveForm.endDate,
+                      type: editLeaveForm.type,
+                      daysCount: days,
+                      note: editLeaveForm.note.trim() || fallbackLabel,
+                      reason: editLeaveForm.note.trim() || fallbackLabel
+                    }
+                  : lr
+              )
+            };
+
+            setEmployees(prev => prev.map(emp => (emp.id === targetEmp.id ? updatedEmp : emp)));
+            await DB.saveEmployee(updatedEmp);
+            setEditingLeaveTarget(null);
+          } catch (err: any) {
+            console.error('Error updating leave record:', err);
+            alert('تعذر حفظ تعديل الإجازة: ' + (err?.message || ''));
+          } finally {
+            setIsSavingLeaveEdit(false);
+          }
+        };
+
+        const handleDeleteLeaveRecord = async (emp: Employee, leave: EmployeeLeaveRecord) => {
+          const ok = window.confirm(`هل أنت متأكد من حذف إجازة الموظف "${emp.name}" من ${leave.startDate} إلى ${leave.endDate}؟`);
+          if (!ok) return;
+          try {
+            const updatedEmp: Employee = {
+              ...emp,
+              leaveRecords: (emp.leaveRecords || []).filter(lr => lr.id !== leave.id)
+            };
+            setEmployees(prev => prev.map(e => (e.id === emp.id ? updatedEmp : e)));
+            await DB.saveEmployee(updatedEmp);
+          } catch (err: any) {
+            console.error('Error deleting leave record:', err);
+            alert('تعذر حذف الإجازة: ' + (err?.message || ''));
+          }
+        };
+
+        return (
+          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-xs space-y-4">
+            {/* Header */}
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <Calendar size={18} className="text-sky-600" />
+                  <span>سجل الإجازات</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  استعراض وتصفية وتعديل وحذف جميع إجازات الموظفين مع التحديث الفوري للتايم شيت
+                </p>
+              </div>
+              {canManageLeaves && employees.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenActionModal(employees[0].id, 'leave')}
+                  className="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <Plus size={15} />
+                  <span>تسجيل إجازة جديدة</span>
+                </button>
+              )}
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="flex flex-wrap items-end gap-2.5 bg-slate-50/80 p-3.5 rounded-2xl border border-slate-200/80">
+              <div className="flex-1 min-w-[180px]">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">بحث</label>
+                <div className="relative">
+                  <Search size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={leavesSearch}
+                    onChange={e => setLeavesSearch(e.target.value)}
+                    placeholder="اسم الموظف، الكود، السبب..."
+                    className="w-full bg-white border border-slate-200 rounded-xl pr-8 pl-3 py-1.5 text-xs outline-none focus:border-sky-600"
+                  />
+                </div>
+              </div>
+
+              <div className="min-w-[150px]">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">الموظف</label>
+                <select
+                  value={leavesEmpFilter}
+                  onChange={e => setLeavesEmpFilter(e.target.value)}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold outline-none focus:border-sky-600"
+                >
+                  <option value="all">كل الموظفين</option>
+                  {employees.map(emp => (
+                    <option key={emp.id} value={emp.id}>{emp.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="min-w-[150px]">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">نوع الإجازة</label>
+                <select
+                  value={leavesTypeFilter}
+                  onChange={e => setLeavesTypeFilter(e.target.value as any)}
+                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold outline-none focus:border-sky-600"
+                >
+                  <option value="all">كل الأنواع</option>
+                  <option value="paid">إجازة براتب</option>
+                  <option value="quarter_day">إجازة ربع يوم</option>
+                  <option value="half_day">إجازة نصف يوم</option>
+                  <option value="unpaid">إجازة بدون راتب</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">من تاريخ</label>
+                <input
+                  type="date"
+                  value={leavesDateFrom}
+                  onChange={e => setLeavesDateFrom(e.target.value)}
+                  className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none focus:border-sky-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">إلى تاريخ</label>
+                <input
+                  type="date"
+                  value={leavesDateTo}
+                  onChange={e => setLeavesDateTo(e.target.value)}
+                  className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none focus:border-sky-600"
+                />
+              </div>
+
+              {hasActiveLeavesFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeavesSearch('');
+                    setLeavesEmpFilter('all');
+                    setLeavesTypeFilter('all');
+                    setLeavesDateFrom('');
+                    setLeavesDateTo('');
+                  }}
+                  className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                >
+                  مسح التصفية
+                </button>
+              )}
+            </div>
+
+            {/* Leaves Table */}
+            <div className="overflow-x-auto border border-slate-100 rounded-2xl">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
+                  <tr>
+                    <th className="p-3">الموظف</th>
+                    <th className="p-3">نوع الإجازة</th>
+                    <th className="p-3">من تاريخ</th>
+                    <th className="p-3">إلى تاريخ</th>
+                    <th className="p-3">المدة</th>
+                    <th className="p-3">السبب / الملاحظات</th>
+                    <th className="p-3">المعتمد</th>
+                    <th className="p-3 text-center">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allLeavesRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-10 text-center text-slate-400 font-bold">
+                        لا توجد إجازات مطابقة لمعايير البحث والتصفية
+                      </td>
+                    </tr>
+                  ) : (
+                    allLeavesRows.map(({ emp, leave }) => {
+                      const s = new Date(leave.startDate);
+                      const en = new Date(leave.endDate);
+                      const days = leave.daysCount || Math.max(1, Math.round((en.getTime() - s.getTime()) / (1000 * 3600 * 24)) + 1);
+                      const badgeCls =
+                        leave.type === 'paid' ? 'bg-sky-100 text-sky-800 border-sky-200' :
+                        leave.type === 'quarter_day' ? 'bg-cyan-100 text-cyan-800 border-cyan-200' :
+                        leave.type === 'half_day' ? 'bg-indigo-100 text-indigo-800 border-indigo-200' :
+                        'bg-amber-100 text-amber-800 border-amber-200';
+                      const badgeText =
+                        leave.type === 'paid' ? 'إجازة براتب' :
+                        leave.type === 'quarter_day' ? 'إجازة ربع يوم' :
+                        leave.type === 'half_day' ? 'إجازة نصف يوم' : 'إجازة بدون راتب';
+
+                      return (
+                        <tr key={`${emp.id}-${leave.id}`} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="p-3">
+                            <div className="font-bold text-slate-900">{emp.name}</div>
+                            {emp.fingerprintCode && (
+                              <div className="text-[10px] font-mono text-slate-400">كود: {emp.fingerprintCode}</div>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${badgeCls}`}>
+                              {badgeText}
+                            </span>
+                          </td>
+                          <td className="p-3 font-mono font-bold text-slate-700">{leave.startDate}</td>
+                          <td className="p-3 font-mono font-bold text-slate-700">{leave.endDate}</td>
+                          <td className="p-3 font-mono font-bold text-sky-700">
+                            {days} {days === 1 ? 'يوم' : days === 2 ? 'يومان' : 'أيام'}
+                          </td>
+                          <td className="p-3 text-slate-600 max-w-[220px] truncate" title={leave.note || leave.reason || ''}>
+                            {leave.note || leave.reason || '-'}
+                          </td>
+                          <td className="p-3 text-slate-600 font-semibold">{leave.approvedBy || 'مدير النظام'}</td>
+                          <td className="p-3">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {canManageLeaves && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditLeave(emp, leave)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                    title="تعديل الإجازة"
+                                  >
+                                    <Edit2 size={12} />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteLeaveRecord(emp, leave)}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                    title="حذف الإجازة"
+                                  >
+                                    <Trash2 size={12} />
+                                    <span>حذف</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Edit Leave Modal */}
+            {editingLeaveTarget && (
+              <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+                <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                  <div className="p-4 px-5 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+                    <div>
+                      <h4 className="font-black text-sm text-slate-900">تعديل إجازة الموظف</h4>
+                      <p className="text-[11px] text-slate-500 font-bold mt-0.5">{editingLeaveTarget.empName}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingLeaveTarget(null)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <form onSubmit={handleSaveEditedLeave} className="p-5 space-y-3.5">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">من تاريخ *</label>
+                        <input
+                          type="date"
+                          required
+                          value={editLeaveForm.startDate}
+                          onChange={e => setEditLeaveForm({ ...editLeaveForm, startDate: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold outline-none focus:border-sky-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">إلى تاريخ *</label>
+                        <input
+                          type="date"
+                          required
+                          value={editLeaveForm.endDate}
+                          onChange={e => setEditLeaveForm({ ...editLeaveForm, endDate: e.target.value })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold outline-none focus:border-sky-600"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">نوع الإجازة *</label>
+                      <select
+                        value={editLeaveForm.type}
+                        onChange={e => setEditLeaveForm({ ...editLeaveForm, type: e.target.value as any })}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-sky-600"
+                      >
+                        <option value="paid">إجازة مدفوعة الأجر (براتب كامل)</option>
+                        <option value="quarter_day">إجازة ربع يوم (خصم ربع راتب اليوم الأساسي فقط)</option>
+                        <option value="half_day">إجازة نصف يوم (خصم نصف راتب اليوم الأساسي فقط)</option>
+                        <option value="unpaid">إجازة بدون راتب (خصم اليومية دون جزاء غياب)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">السبب / الملاحظات</label>
+                      <input
+                        type="text"
+                        value={editLeaveForm.note}
+                        onChange={e => setEditLeaveForm({ ...editLeaveForm, note: e.target.value })}
+                        placeholder="السبب أو الملاحظات..."
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs outline-none focus:border-sky-600"
+                      />
+                    </div>
+
+                    <div className="flex gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingLeaveTarget(null)}
+                        className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition-colors"
+                      >
+                        إلغاء
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSavingLeaveEdit}
+                        className="flex-1 py-2.5 bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white font-black rounded-xl text-xs cursor-pointer transition-colors shadow-xs"
+                      >
+                        {isSavingLeaveEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* SUB-TAB 6: HR & TIMESHEET SETTINGS */}
       {activeSubTab === 'hr_settings' && (
