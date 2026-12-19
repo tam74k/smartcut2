@@ -846,7 +846,7 @@ export function POSScreen({
   const [leaveEmpId, setLeaveEmpId] = useState('');
   const [leaveStartDate, setLeaveStartDate] = useState('');
   const [leaveEndDate, setLeaveEndDate] = useState('');
-  const [leaveType, setLeaveType] = useState<'paid' | 'unpaid'>('paid');
+  const [leaveType, setLeaveType] = useState<'paid' | 'unpaid' | 'quarter_day' | 'half_day'>('paid');
   const [leaveReason, setLeaveReason] = useState('إجازة اعتيادية سنوية');
   const [isSavingLeave, setIsSavingLeave] = useState(false);
 
@@ -901,14 +901,21 @@ export function POSScreen({
 
     try {
       setIsSavingLeave(true);
+      const defaultLeaveLabel = leaveType === 'paid'
+        ? 'إجازة اعتيادية مدفوعة الأجر'
+        : leaveType === 'quarter_day'
+          ? 'إجازة ربع يوم'
+          : leaveType === 'half_day'
+            ? 'إجازة نصف يوم'
+            : 'إجازة بدون أجر';
       const newLeaveRecord: EmployeeLeaveRecord = {
         id: 'LEV-' + Math.random().toString(36).substring(2, 9).toUpperCase(),
         startDate: leaveStartDate,
         endDate: leaveEndDate,
         type: leaveType,
         daysCount: leaveDaysCount,
-        reason: leaveReason.trim() || (leaveType === 'paid' ? 'إجازة اعتيادية مدفوعة الأجر' : 'إجازة بدون أجر'),
-        note: leaveReason.trim() || (leaveType === 'paid' ? 'إجازة اعتيادية مدفوعة الأجر' : 'إجازة بدون أجر'),
+        reason: leaveReason.trim() || defaultLeaveLabel,
+        note: leaveReason.trim() || defaultLeaveLabel,
         createdAt: new Date().toISOString(),
         approvedBy: currentUser?.name || currentUser?.username || 'الكاشير'
       };
@@ -7703,7 +7710,7 @@ export function POSScreen({
                   <button
                     type="button"
                     onClick={() => setLeaveType('paid')}
-                    className={`py-2 rounded-xl text-xs font-bold border transition-all ${
+                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                       leaveType === 'paid' ? 'bg-blue-50 border-blue-400 text-blue-800 shadow-xs' : 'bg-slate-50 border-slate-200 text-slate-600'
                     }`}
                   >
@@ -7711,8 +7718,26 @@ export function POSScreen({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setLeaveType('quarter_day')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      leaveType === 'quarter_day' ? 'bg-cyan-50 border-cyan-400 text-cyan-800 shadow-xs' : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    إجازة ربع يوم
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeaveType('half_day')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                      leaveType === 'half_day' ? 'bg-indigo-50 border-indigo-400 text-indigo-800 shadow-xs' : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    إجازة نصف يوم
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setLeaveType('unpaid')}
-                    className={`py-2 rounded-xl text-xs font-bold border transition-all ${
+                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                       leaveType === 'unpaid' ? 'bg-amber-50 border-amber-400 text-amber-800 shadow-xs' : 'bg-slate-50 border-slate-200 text-slate-600'
                     }`}
                   >
