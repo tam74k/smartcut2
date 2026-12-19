@@ -658,7 +658,23 @@ export function HRScreen({
   };
 
   /**
-   * Calculates the active monthly salary of an employee on a specific date
+   * Computes daily wage from an employee's active salary according to their salaryType:
+   * - daily: activeSalary as-is (do NOT divide by month days)
+   * - weekly: activeSalary / 7
+   * - hourly: activeSalary * workingHours (default 8)
+   * - commission_only: 0
+   * - salary / salary_plus_commission (monthly): activeSalary / daysInMonth
+   */
+  const computeEmployeeDailyRate = (emp: Employee | undefined | null, activeSalary: number, daysInMonth: number = 30): number => {
+    if (!emp || emp.salaryType === 'commission_only' || activeSalary <= 0) return 0;
+    if (emp.salaryType === 'daily') return activeSalary;
+    if (emp.salaryType === 'weekly') return activeSalary / 7;
+    if (emp.salaryType === 'hourly') return activeSalary * (Number((emp as any).workingHours) || 8);
+    return activeSalary / Math.max(1, daysInMonth);
+  };
+
+  /**
+   * Calculates the active salary of an employee on a specific date
    * by inspecting their salaryHistory progression.
    */
   const getActiveSalaryForDate = (emp: Employee, targetDateStr: string): number => {
@@ -667,6 +683,11 @@ export function HRScreen({
     const history = emp.salaryHistory;
     if (!history || history.length === 0) {
       return emp.baseSalary || 0;
+    }
+
+    // If only the initial SH-1 record exists and baseSalary was edited directly, always respect baseSalary
+    if (history.length === 1 && emp.baseSalary !== undefined && Number(emp.baseSalary) !== Number(history[0].newSalary)) {
+      return Number(emp.baseSalary) || 0;
     }
 
     // Sort salary history entries chronologically ascending
@@ -837,8 +858,8 @@ export function HRScreen({
 
         // Calculate days in the specific month of dateStr & active salary on that exact date
         const rowMonthDays = new Date(rowDate.getFullYear(), rowDate.getMonth() + 1, 0).getDate();
-        const activeMonthlySalary = getActiveSalaryForDate(emp, dateStr);
-        const baseDailyRate = isCommissionOnly ? 0 : (activeMonthlySalary > 0 ? activeMonthlySalary / rowMonthDays : 0);
+        const activeSalary = getActiveSalaryForDate(emp, dateStr);
+        const baseDailyRate = computeEmployeeDailyRate(emp, activeSalary, rowMonthDays);
 
         // 1. Check End of Service
         const isTerminated = emp.endOfService?.terminationDate && dateStr >= emp.endOfService.terminationDate;
@@ -2899,7 +2920,7 @@ export function HRScreen({
       setShowLeaveModal(false);
 
       const totalValue = leaveType === 'paid' 
-        ? ((Number(targetEmp?.baseSalary || 0)) / 30 * leaveDaysCount).toFixed(2)
+        ? (computeEmployeeDailyRate(targetEmp, Number(targetEmp?.baseSalary || 0), 30) * leaveDaysCount).toFixed(2)
         : '0.00';
 
       alert(`تم تسجيل وتطبيق الإجازة بنجاح!\n• الموظف: ${targetEmp.name}\n• المدة: ${leaveDaysCount} يوم (من ${leaveStartDate} إلى ${leaveEndDate})\n• النوع: ${leaveType === 'paid' ? 'مدفوعة الأجر (يتم احتساب الراتب)' : 'بدون أجر (خصم اليومية دون جزاء غياب)'}\n• تم توزيعها تلقائياً على التايم شيت.`);
@@ -7518,14 +7539,14 @@ export function HRScreen({
                   <div className="flex justify-between items-center text-slate-600">
                     <span>أجر اليوم للموظف:</span>
                     <span className="font-mono font-bold text-slate-900">
-                      {((Number(selectedLeaveEmp.baseSalary || 0)) / 30).toFixed(2)} {settings.currency}
+                      {computeEmployeeDailyRate(selectedLeaveEmp, Number(selectedLeaveEmp.baseSalary || 0), 30).toFixed(2)} {settings.currency}
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-slate-600">
                     <span>الأثر المالي المتوقع في التايم شيت:</span>
                     <span className={`font-mono font-bold ${leaveType === 'paid' ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {leaveType === 'paid' 
-                        ? `+${(((Number(selectedLeaveEmp.baseSalary || 0)) / 30) * leaveDaysCount).toFixed(2)} ${settings.currency} (مدفوع)`
+                        ? `+${(computeEmployeeDailyRate(selectedLeaveEmp, Number(selectedLeaveEmp.baseSalary || 0), 30) * leaveDaysCount).toFixed(2)} ${settings.currency} (مدفوع)`
                         : `0.00 ${settings.currency} (غير مدفوع مع إعفاء من جزاء الغياب)`
                       }
                     </span>

@@ -787,6 +787,19 @@ export function EmployeesScreen({
         updatedHistory = [...updatedHistory, shiftEntry];
       }
 
+      // Sync initial SH-1 salaryHistory if baseSalary or salaryType was edited directly and only initial record exists
+      let updatedSalaryHistory = existingEmp?.salaryHistory || [];
+      if (
+        updatedSalaryHistory.length === 1 &&
+        (Number(formData.baseSalary || 0) !== Number(updatedSalaryHistory[0].newSalary || 0) ||
+          formData.salaryType !== existingEmp?.salaryType)
+      ) {
+        updatedSalaryHistory = [{
+          ...updatedSalaryHistory[0],
+          newSalary: Number(formData.baseSalary || 0)
+        }];
+      }
+
       const updatedEmp = { 
         ...existingEmp, 
         ...formData,
@@ -794,6 +807,7 @@ export function EmployeesScreen({
         branchId: formData.branchId || existingEmp?.branchId || activeBranchId,
         username: formData.hasOnlineAccount ? cleanUsername : (existingEmp?.username || ''),
         userId: formData.hasOnlineAccount ? (userUuid || existingEmp?.userId) : undefined,
+        salaryHistory: updatedSalaryHistory,
         shiftScheduleHistory: updatedHistory
       } as Employee;
 
@@ -3428,7 +3442,13 @@ export function EmployeesScreen({
               const e = new Date(leaveForm.endDate);
               const daysCount = Math.max(1, Math.round((e.getTime() - s.getTime()) / (1000 * 3600 * 24)) + 1);
               const targetEmp = employees.find(emp => emp.id === activeEmpId);
-              const dailyRate = (Number(targetEmp?.baseSalary || 0)) / 30;
+              const dailyRate = targetEmp?.salaryType === 'daily'
+                ? Number(targetEmp?.baseSalary || 0)
+                : targetEmp?.salaryType === 'weekly'
+                  ? Number(targetEmp?.baseSalary || 0) / 7
+                  : targetEmp?.salaryType === 'commission_only'
+                    ? 0
+                    : (Number(targetEmp?.baseSalary || 0)) / 30;
               const paidTotalValue = (Number(dailyRate || 0) * daysCount).toFixed(2);
 
               return (

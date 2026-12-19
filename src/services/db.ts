@@ -3004,6 +3004,16 @@ export const DB = {
 
     const validWeeklyDaysOff = Array.isArray(e.weeklyDaysOff) ? e.weeklyDaysOff : ['Friday'];
 
+    let rawNotesText = e.notes || '';
+    if (typeof rawNotesText === 'string' && rawNotesText.trim().startsWith('{')) {
+      try {
+        const parsedExisting = JSON.parse(rawNotesText);
+        if (typeof parsedExisting.notes === 'string') {
+          rawNotesText = parsedExisting.notes;
+        }
+      } catch (_) {}
+    }
+
     try {
       const snap: any = {
         id: e.id, 
@@ -3017,8 +3027,9 @@ export const DB = {
         national_id: e.nationalId || (e as any).national_id || null,
         id_card_image_url: e.idCardImageUrl || (e as any).id_card_image_url || null,
         notes: JSON.stringify({
-          notes: e.notes || '',
-          idCardImageUrl: e.idCardImageUrl || (e as any).id_card_image_url || ''
+          notes: rawNotesText,
+          idCardImageUrl: e.idCardImageUrl || (e as any).id_card_image_url || '',
+          salaryType: e.salaryType || 'salary'
         }),
         public_bio: e.publicBio || null, 
         has_online_account: e.hasOnlineAccount || false,
@@ -5947,13 +5958,17 @@ export function dbEmployeeToApp(row: any) {
   if (!row) return {} as any;
   const parsedWeeklyOff = parseJsonArray(row.weeklyDaysOff ?? row.weekly_days_off);
 
-  // Extract ID Card Image from direct column or fallback JSON in notes
+  // Extract ID Card Image, Notes, and exact SalaryType from direct columns or fallback JSON in notes
   let idCardImg = row.idCardImageUrl || row.id_card_image_url || '';
-  if (!idCardImg && typeof row.notes === 'string' && row.notes.startsWith('{')) {
+  let parsedSalaryType: string | undefined = undefined;
+  if (typeof row.notes === 'string' && row.notes.trim().startsWith('{')) {
     try {
       const parsedNotes = JSON.parse(row.notes);
-      if (parsedNotes.idCardImageUrl) {
+      if (!idCardImg && parsedNotes.idCardImageUrl) {
         idCardImg = parsedNotes.idCardImageUrl;
+      }
+      if (parsedNotes.salaryType && typeof parsedNotes.salaryType === 'string') {
+        parsedSalaryType = parsedNotes.salaryType;
       }
     } catch (_) {}
   }
@@ -5991,7 +6006,7 @@ export function dbEmployeeToApp(row: any) {
     targetSalaryMultiplier: Number(row.targetSalaryMultiplier ?? row.target_salary_multiplier ?? row.monthlyTargetMultiplier ?? row.monthly_target_multiplier ?? row.dailyTargetMultiplier ?? row.daily_target_multiplier ?? 1),
     targetCommissionRate: Number(row.targetCommissionRate ?? row.target_commission_rate ?? row.commissionRate ?? row.commission_rate ?? 0),
     availableVacations: Number(row.availableVacations ?? row.available_vacations ?? 21),
-    salaryType: row.salaryType || row.salary_type || 'salary',
+    salaryType: parsedSalaryType || row.salaryType || row.salary_type || 'salary',
     allowDualCommission: toBool(row.allowDualCommission !== undefined ? row.allowDualCommission : row.allow_dual_commission),
     checkInTime: row.checkInTime || row.check_in_time || '09:00',
     checkOutTime: row.checkOutTime || row.check_out_time || '23:00',
