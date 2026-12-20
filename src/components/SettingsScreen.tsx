@@ -2449,6 +2449,21 @@ export function SettingsScreen({
                 <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
               </label>
             </div>
+            <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-4 py-2">
+              <div>
+                <p className="text-[13px] font-bold text-slate-800">إظهار اسم الفني في فاتورة العميل</p>
+                <p className="text-[11px] text-slate-500">عرض اسم الموظف المنفذ أسفل كل خدمة بالفاتورة</p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input 
+                  type="checkbox" 
+                  className="sr-only peer"
+                  checked={Boolean(settings.showTechnicianOnInvoice)}
+                  onChange={(e) => handleChange('showTechnicianOnInvoice', e.target.checked)}
+                />
+                <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
+              </label>
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
             <div>
