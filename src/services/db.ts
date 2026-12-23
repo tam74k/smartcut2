@@ -3888,6 +3888,14 @@ export const DB = {
 
   // ---- حركات المخزون ----
   async fetchItemMovements(salonId?: string) { return DB.fetchAll<any>('item_movements', undefined, salonId); },
+  async deleteItemMovementsByReferenceId(referenceId: string) {
+    const client = sb(); if (!client || !referenceId) return false;
+    try {
+      const { error } = await client.from('item_movements').delete().eq('reference_id', referenceId);
+      if (error) { console.error('DB.deleteItemMovementsByReferenceId:', error.message); return false; }
+      return true;
+    } catch (e) { console.error('DB.deleteItemMovementsByReferenceId exception:', e); return false; }
+  },
   async saveItemMovement(im: any, salonId?: string) {
     const client = sb(); if (!client || !im) return null;
     const validSalonId = toSalonUUID(salonId || im.salonId || getSalonId());
@@ -3992,9 +4000,9 @@ export const DB = {
       try { await client.from('item_movements').delete().eq('reference_id', invoiceId); } catch (e) {}
       try { await client.from('held_invoices').delete().eq('id', invoiceId); } catch (e) {}
 
-      // 4. Safely unlink any bookings connected to this invoice so it doesn't get locked
+      // 4. Safely unlink any bookings connected to this invoice and revert to confirmed/unpaid
       try {
-        await client.from('bookings').update({ invoice_id: null, is_paid: false }).eq('invoice_id', invoiceId);
+        await client.from('bookings').update({ invoice_id: null, is_paid: false, status: 'confirmed' }).eq('invoice_id', invoiceId);
       } catch (e) {}
 
       // 5. Safely unlink any complaints connected to this invoice

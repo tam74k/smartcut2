@@ -57,12 +57,16 @@ export function InvoicesScreen({
   onNavigateToDeferred,
   onEditInvoiceInPOS,
   onDeleteInvoice,
+  onCancelInvoice,
+  onRestoreInvoice,
   shiftData,
 }: { 
   settings: AppSettings;
   invoices: Invoice[];
   setInvoices: (i: Invoice[] | ((prev: Invoice[]) => Invoice[])) => void;
   onDeleteInvoice?: (invoiceId: string, invoiceNumber?: string) => Promise<void> | void;
+  onCancelInvoice?: (invoice: Invoice) => Promise<void> | void;
+  onRestoreInvoice?: (invoice: Invoice) => Promise<void> | void;
   transactions: Transaction[];
   setTransactions: (t: Transaction[] | ((prev: Transaction[]) => Transaction[])) => void;
   clients: Client[];
@@ -492,7 +496,14 @@ export function InvoicesScreen({
       setCancelInvoiceTarget(null);
       return;
     }
-    // 1. Update invoice status in DB & state
+
+    if (onCancelInvoice) {
+      await onCancelInvoice(invoice);
+      setCancelInvoiceTarget(null);
+      return;
+    }
+
+    // Fallback when App-level handler is not supplied
     const updatedInv = { 
       ...invoice, 
       status: 'cancelled' as const,
@@ -563,7 +574,12 @@ export function InvoicesScreen({
       alert('عذراً، استعادة الفواتير تتطلب صلاحية الإدارة.');
       return;
     }
-    if (!window.confirm(`هل أنت متأكد من استعادة الفاتورة رقم (${invoice.id})؟ سيتم إعادة تفعيلها وإعادة تسجيل آثارها المالية وكميات المنتجات.`)) return;
+    if (!window.confirm(`هل أنت متأكد من استعادة الفاتورة رقم (${invoice.id})؟ سيتم إعادة تفعيلها وإعادة تسجيل آثارها المالية وكميات المنتجات والعمولات والبقشيش.`)) return;
+
+    if (onRestoreInvoice) {
+      await onRestoreInvoice(invoice);
+      return;
+    }
 
     // 1. تحديث حالة الفاتورة إلى مكتملة
     const restored = { 

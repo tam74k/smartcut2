@@ -2286,10 +2286,155 @@ export default function App() {
     });
   };
 
+  // Helper to compute cashback earned from an invoice's items (when no cashback/promo was used)
+  const computeInvoiceEarnedCashback = useCallback((inv: Invoice): number => {
+    if (!inv || inv.isRemedyInvoice || inv.isWaselInvoice || inv.promoCode || (Number(inv.cashbackUsed) || 0) > 0) {
+      return 0;
+    }
+    let earned = 0;
+    (inv.items || []).forEach(it => {
+      const srv = services.find(s => s.id === it.itemId || s.id === it.id || s.name === it.serviceName);
+      const pct = Number((it as any).cashbackPercentage ?? srv?.cashbackPercentage ?? 0);
+      if (pct > 0) {
+        earned += ((Number(it.price) || 0) * (Number(it.quantity) || 1) * pct) / 100;
+      }
+    });
+    return Number(earned.toFixed(2));
+  }, [services]);
+
+  // Unified full reversal of an invoice's side effects (stock/consumables, commissions, tips, cashback, booking)
+  const reverseInvoiceSideEffects = useCallback(async (
+    targetInvoice: Invoice | undefined,
+    invoiceId: string,
+    options: { revertBooking?: boolean } = {}
+  ) => {
+    const cleanId = invoiceId.replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim();
+    const invBranchId = targetInvoice?.branchId || activeBranchId;
+
+    // 1. Restore sold product stock & any service consumables from itemMovements + invoice items
+    const relatedMovements = (itemMovements || []).filter(m => m.referenceId === invoiceId && Number(m.quantityOut || 0) > 0);
+    const restoreQtyByProduct: Record<string, number> = {};
+    if (relatedMovements.length > 0) {
+      relatedMovements.forEach(m => {
+        if (m.productId) {
+          restoreQtyByProduct[m.productId] = (restoreQtyByProduct[m.productId] || 0) + Number(m.quantityOut || 0);
+        }
+      });
+    } else if (targetInvoice?.items) {
+      targetInvoice.items.forEach(item => {
+        if (item.type === 'product' && item.itemId) {
+          restoreQtyByProduct[item.itemId] = (restoreQtyByProduct[item.itemId] || 0) + (Number(item.quantity) || 1);
+        }
+      });
+    }
+
+    const restoredProductIds = Object.keys(restoreQtyByProduct);
+    if (restoredProductIds.length > 0) {
+      const modifiedProducts: any[] = [];
+      setProducts(prev => (prev || []).map(prod => {
+        const addQty = restoreQtyByProduct[prod.id];
+        if (!addQty) return prod;
+        const curBranchStocks = { ...(prod.branchStocks || {}) };
+        if (invBranchId) {
+          const curBranchVal = curBranchStocks[invBranchId] !== undefined ? Number(curBranchStocks[invBranchId]) : Number(prod.currentStock || 0);
+          curBranchStocks[invBranchId] = curBranchVal + addQty;
+        }
+        const updatedProd = {
+          ...prod,
+          currentStock: Number(prod.currentStock || 0) + addQty,
+          branchStocks: curBranchStocks
+        };
+        modifiedProducts.push(updatedProd);
+        return updatedProd;
+      }));
+      for (const mp of modifiedProducts) {
+        DB.saveProduct(mp, settings.salonId).catch(err => console.error('Error restoring product stock:', err));
+      }
+    }
+    setItemMovements(prev => (prev || []).filter(m => m.referenceId !== invoiceId));
+    DB.deleteItemMovementsByReferenceId(invoiceId).catch(() => {});
+
+    // 2. Remove employee commissions & instant commission payouts linked to this invoice
+    const invoiceEmpIds = new Set<string>();
+    (targetInvoice?.items || []).forEach(it => {
+      if (it.employeeId) invoiceEmpIds.add(it.employeeId);
+      if (it.referralEmployeeId) invoiceEmpIds.add(it.referralEmployeeId);
+    });
+    const modifiedEmployees: Employee[] = [];
+    setEmployees(prev => (prev || []).map(emp => {
+      if (!emp.financialRecords || emp.financialRecords.length === 0) return emp;
+      const filtered = emp.financialRecords.filter(r => {
+        if (r.note && (r.note.includes(invoiceId) || (cleanId.length >= 5 && r.note.includes(cleanId)))) {
+          return false;
+        }
+        // Fallback for legacy commission records created before invoiceId was stamped in note
+        if (
+          targetInvoice &&
+          invoiceEmpIds.has(emp.id) &&
+          r.date === targetInvoice.date &&
+          (r.type === 'commission' || r.type === 'referral_commission' || r.type === 'commission_payout')
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (filtered.length !== emp.financialRecords.length) {
+        const updatedEmp = { ...emp, financialRecords: filtered };
+        modifiedEmployees.push(updatedEmp);
+        return updatedEmp;
+      }
+      return emp;
+    }));
+    for (const me of modifiedEmployees) {
+      DB.saveEmployee(me, settings.salonId).catch(err => console.error('Error reversing employee commissions:', err));
+    }
+
+    // 3. Remove all tip records linked to this invoice
+    setTips(prev => (prev || []).filter(t => t.invoiceId !== invoiceId));
+    DB.deleteTipsByInvoiceId(invoiceId).catch(() => {});
+
+    // 4. Reverse client cashback (restore used cashback & subtract earned cashback)
+    if (targetInvoice && (targetInvoice.clientId || targetInvoice.clientPhone)) {
+      const usedCb = Number(targetInvoice.cashbackUsed || 0);
+      const earnedCb = computeInvoiceEarnedCashback(targetInvoice);
+      const netDelta = usedCb - earnedCb;
+      if (Math.abs(netDelta) > 0.001) {
+        let updatedClientToSave: Client | null = null;
+        setClients(prev => (prev || []).map(cl => {
+          const isMatch = (targetInvoice.clientId && cl.id === targetInvoice.clientId) ||
+            (!targetInvoice.clientId && targetInvoice.clientPhone && cl.phone?.trim() === targetInvoice.clientPhone.trim());
+          if (!isMatch) return cl;
+          const curBal = Number(cl.cashback !== undefined ? cl.cashback : (cl.loyaltyPoints || 0));
+          const nextBal = Math.max(0, Number((curBal + netDelta).toFixed(2)));
+          updatedClientToSave = { ...cl, loyaltyPoints: nextBal, cashback: nextBal };
+          return updatedClientToSave;
+        }));
+        if (updatedClientToSave) {
+          DB.saveClient(updatedClientToSave, settings.salonId).catch(err => console.error('Error reversing client cashback:', err));
+        }
+      }
+    }
+
+    // 5. Revert linked booking back to confirmed & unpaid if requested
+    if (options.revertBooking) {
+      const targetBookingId = targetInvoice?.bookingId;
+      const linkedBooking = (bookings || []).find(b =>
+        (targetBookingId && b.id === targetBookingId) || b.invoiceId === invoiceId
+      );
+      if (linkedBooking) {
+        setBookings(prev => (prev || []).map(b =>
+          b.id === linkedBooking.id ? { ...b, status: 'confirmed', isPaid: false, invoiceId: undefined } : b
+        ));
+        DB.patch('bookings', linkedBooking.id, { status: 'confirmed', is_paid: false, invoice_id: null }).catch(() => {});
+      }
+    }
+  }, [activeBranchId, bookings, computeInvoiceEarnedCashback, itemMovements, settings.salonId]);
+
   const handleDeleteInvoice = useCallback(async (invoiceId: string, invoiceNumber?: string) => {
     if (!invoiceId) return;
     const cleanId = invoiceId.replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim();
     const cleanNum = invoiceNumber ? invoiceNumber.replace(/^TRX-+/i, '').replace(/^INV-+/i, '').replace(/-\d+$/, '').trim() : '';
+    const targetInvoice = (invoices || []).find(i => i.id === invoiceId || (cleanId && i.id.includes(cleanId)));
 
     deletedInvoiceIdsRef.current.add(invoiceId);
     DB.deletedInvoiceIds.add(invoiceId);
@@ -2316,9 +2461,12 @@ export default function App() {
       return false;
     };
 
-    // Immediately evict from React state (both invoices and associated transactions)
+    // Immediately evict invoice & all linked treasury transactions (sales, instant tips, manual tip payouts, instant commissions)
     setInvoices(prev => (prev || []).filter(i => i.id !== invoiceId && (!cleanId || !i.id.includes(cleanId))));
     setTransactions(prev => (prev || []).filter(t => !matchesInvoice(t)));
+
+    // Reverse stock/consumables, commissions, tips, cashback, and linked booking
+    await reverseInvoiceSideEffects(targetInvoice, invoiceId, { revertBooking: true });
 
     try {
       await DB.deleteInvoice(invoiceId, invoiceNumber);
@@ -2326,7 +2474,283 @@ export default function App() {
       console.error('Error deleting invoice from DB:', e);
       throw e;
     }
-  }, []);
+  }, [invoices, reverseInvoiceSideEffects]);
+
+  // Cancel invoice with full reversal of treasuries, tips, commissions, stock/consumables, cashback, and booking
+  const handleCancelInvoiceFull = useCallback(async (invoice: Invoice) => {
+    if (!invoice?.id) return;
+    const updatedInv: Invoice = {
+      ...invoice,
+      status: 'cancelled',
+      updatedBy: currentUser?.username || currentUser?.name,
+      updatedByName: currentUser?.name || currentUser?.username,
+      updatedById: currentUser?.id,
+      updatedAt: new Date().toISOString()
+    };
+    await DB.saveInvoice(updatedInv, settings.salonId);
+    setInvoices(prev => (prev || []).map(i => (i.id === invoice.id ? updatedInv : i)));
+
+    // Remove all linked treasury transactions (sales, tips, commissions)
+    await DB.deleteTransactionsByInvoiceId(invoice.id, invoice.invoiceNumber, settings.salonId, { markAsDeleted: false });
+    const cancelCleanId = invoice.id.replace(/^INV-+/i, '').trim();
+    setTransactions(prev => (prev || []).filter(t => {
+      const rawInv = (t as any).invoiceId || (t as any).invoice_id;
+      if (rawInv && (rawInv === invoice.id || rawInv === invoice.invoiceNumber || (cancelCleanId && String(rawInv).includes(cancelCleanId)))) return false;
+      if (t.id.includes(invoice.id) || (invoice.invoiceNumber && t.id.includes(invoice.invoiceNumber)) || (cancelCleanId && t.id.includes(cancelCleanId))) return false;
+      if (t.description?.includes(invoice.id) || (invoice.invoiceNumber && t.description?.includes(invoice.invoiceNumber)) || (cancelCleanId && t.description?.includes(cancelCleanId))) return false;
+      return true;
+    }));
+
+    // Reverse stock, commissions, tips, cashback, and booking
+    await reverseInvoiceSideEffects(invoice, invoice.id, { revertBooking: true });
+  }, [currentUser, reverseInvoiceSideEffects, settings.salonId]);
+
+  // Restore cancelled invoice with full re-application of treasuries, tips, commissions, stock, cashback, and booking
+  const handleRestoreInvoiceFull = useCallback(async (invoice: Invoice) => {
+    if (!invoice?.id) return;
+    const restored: Invoice = {
+      ...invoice,
+      status: 'completed',
+      updatedBy: currentUser?.username || currentUser?.name,
+      updatedByName: currentUser?.name || currentUser?.username,
+      updatedById: currentUser?.id,
+      updatedAt: new Date().toISOString()
+    };
+    await DB.saveInvoice(restored, settings.salonId);
+    setInvoices(prev => (prev || []).map(i => (i.id === invoice.id ? restored : i)));
+
+    const invBranchId = invoice.branchId || activeBranchId;
+    const invActorName = invoice.cashierName || invoice.createdBy || currentUser?.name || 'الكاشير';
+
+    // 1. Re-create sales transactions (and instant tip payouts if applicable)
+    const restoredTrxs: Transaction[] = [];
+    if (invoice.paymentMethods && invoice.paymentMethods.length > 0) {
+      invoice.paymentMethods
+        .filter(pm => pm.treasuryId !== 'cashback' && pm.treasuryId !== 'remedy_free' && Number(pm.amount) > 0)
+        .forEach((pm, idx) => {
+          restoredTrxs.push({
+            id: `TRX-${invoice.id}-${idx}`,
+            salonId: settings.salonId,
+            date: ensureLocalDateTimeStr(invoice.date),
+            type: 'in',
+            amount: Number(pm.amount),
+            category: 'sales',
+            description: `مبيعات - فاتورة ${invoice.id}${invoice.clientName ? ` (${invoice.clientName})` : ''}`,
+            treasury: pm.treasuryId,
+            treasuryId: pm.treasuryId,
+            branchId: invBranchId,
+            shiftId: invoice.shiftId,
+            shiftCode: invoice.shiftCode,
+            shiftDate: invoice.shiftDate,
+            invoiceId: invoice.id,
+            invoice_id: invoice.id,
+            createdBy: invActorName,
+            userName: invActorName
+          } as any);
+        });
+    }
+
+    // 2. Re-apply tips if invoice had tipAmount
+    const isPooledDeferredTip = (settings.tipPayoutMethod === 'pooled_deferred' || (settings as any).tip_payout_method === 'pooled_deferred' || settings.tipsDirectCashDeduction === false || (settings as any).tips_direct_cash_deduction === false);
+    const tipMode = isPooledDeferredTip ? 'pooled_deferred' : 'instant_cash';
+    if (Number(invoice.tipAmount) > 0) {
+      const cashTreasuryId = settings.treasuries.find(t => t.id === 'cash' || t.name.includes('كاش') || t.name.includes('نقد'))?.id || 'cash';
+      const allocs = Array.isArray(invoice.tipAllocations) && invoice.tipAllocations.length > 0
+        ? invoice.tipAllocations
+        : [{ employeeId: invoice.tipEmployeeId || 'unspecified', employeeName: invoice.tipEmployeeName || 'المحل (إيراد عام)', amount: Number(invoice.tipAmount) }];
+      const newTips: TipRecord[] = allocs.map((alloc, idx) => {
+        const isSalon = !alloc.employeeId || alloc.employeeId === 'unspecified';
+        return {
+          id: `TIP-RST-${Math.random().toString(36).substring(2, 8).toUpperCase()}-${idx + 1}`,
+          salonId: settings.salonId,
+          branchId: invBranchId,
+          invoiceId: invoice.id,
+          clientName: invoice.clientName,
+          employeeId: isSalon ? 'unspecified' : alloc.employeeId,
+          employeeName: isSalon ? 'المحل (إيراد عام)' : alloc.employeeName,
+          amount: Number(alloc.amount),
+          paymentMethod: invoice.paymentMethod || 'cash',
+          date: invoice.date,
+          status: isSalon ? 'paid_out' : (tipMode === 'instant_cash' ? 'paid_out' : 'pending_payout'),
+          payoutMethod: isSalon ? undefined : tipMode,
+          paidOutAt: isSalon || tipMode === 'instant_cash' ? invoice.date : undefined,
+          paidOutTreasuryId: !isSalon && tipMode === 'instant_cash' ? cashTreasuryId : undefined
+        };
+      });
+      setTips(prev => [...(prev || []).filter(t => t.invoiceId !== invoice.id), ...newTips]);
+      for (const nt of newTips) DB.saveTip(nt).catch(() => {});
+      if (tipMode === 'instant_cash') {
+        allocs.filter(a => a.employeeId && a.employeeId !== 'unspecified' && Number(a.amount) > 0).forEach((alloc, idx) => {
+          restoredTrxs.push({
+            id: `TRX-TIP-${invoice.id}-${idx}`,
+            salonId: settings.salonId,
+            date: ensureLocalDateTimeStr(invoice.date),
+            type: 'out',
+            amount: Number(alloc.amount),
+            category: 'صرف بقشيش فوري',
+            description: `صرف بقشيش فوري كاش - فاتورة ${invoice.id} للموظف ${alloc.employeeName}`,
+            treasury: cashTreasuryId,
+            treasuryId: cashTreasuryId,
+            branchId: invBranchId,
+            shiftId: invoice.shiftId,
+            shiftCode: invoice.shiftCode,
+            shiftDate: invoice.shiftDate,
+            invoiceId: invoice.id,
+            invoice_id: invoice.id,
+            createdBy: invActorName,
+            userName: invActorName
+          } as any);
+        });
+      }
+    }
+
+    // 3. Re-deduct product stock & save item movements
+    const deductQtyByProduct: Record<string, number> = {};
+    (invoice.items || []).forEach(it => {
+      if (it.type === 'product' && it.itemId) {
+        deductQtyByProduct[it.itemId] = (deductQtyByProduct[it.itemId] || 0) + (Number(it.quantity) || 1);
+      }
+    });
+    const modifiedProducts: any[] = [];
+    const newMovements: any[] = [];
+    if (Object.keys(deductQtyByProduct).length > 0) {
+      setProducts(prev => (prev || []).map(prod => {
+        const subQty = deductQtyByProduct[prod.id];
+        if (!subQty) return prod;
+        const curBranchStocks = { ...(prod.branchStocks || {}) };
+        let newBranchStock = Number(prod.currentStock || 0) - subQty;
+        if (invBranchId) {
+          const curVal = curBranchStocks[invBranchId] !== undefined ? Number(curBranchStocks[invBranchId]) : Number(prod.currentStock || 0);
+          newBranchStock = curVal - subQty;
+          curBranchStocks[invBranchId] = newBranchStock;
+        }
+        const updatedProd = { ...prod, currentStock: Number(prod.currentStock || 0) - subQty, branchStocks: curBranchStocks };
+        modifiedProducts.push(updatedProd);
+        newMovements.push({
+          id: 'MOV-RST-' + Math.random().toString(36).substr(2, 9),
+          productId: prod.id,
+          date: invoice.date,
+          type: 'sale',
+          referenceId: invoice.id,
+          quantityIn: 0,
+          quantityOut: subQty,
+          branchId: invBranchId,
+          balanceAfter: newBranchStock
+        });
+        return updatedProd;
+      }));
+      if (newMovements.length > 0) {
+        setItemMovements(prev => [...(prev || []), ...newMovements]);
+        newMovements.forEach(m => DB.saveItemMovement(m, settings.salonId).catch(() => {}));
+      }
+      modifiedProducts.forEach(mp => DB.saveProduct(mp, settings.salonId).catch(() => {}));
+    }
+
+    // 4. Re-award employee commissions & instant commission payouts
+    const newFinRecords: { employeeId: string; record: any }[] = [];
+    const cashTreasuryId = settings.treasuries.find(t => t.id === 'cash' || t.name.includes('كاش') || t.name.includes('نقد') || t.name.includes('درج'))?.id || 'cash';
+    (invoice.items || []).forEach((item, idx) => {
+      const empId = item.employeeId;
+      const commAmt = Number(item.employeeCommission ?? item.commissionAmount ?? (item as any).commission ?? 0);
+      if (empId && commAmt > 0) {
+        newFinRecords.push({
+          employeeId: empId,
+          record: {
+            id: 'FIN-RST-' + Math.random().toString(36).substr(2, 9),
+            date: invoice.date,
+            type: 'commission',
+            amount: commAmt,
+            note: `${item.type === 'product' ? 'عمولة بيع منتج' : 'عمولة تنفيذ خدمة'}: ${item.serviceName || 'بند'} (فاتورة #${invoice.id})`
+          }
+        });
+        if (settings.instantCommissionFromDrawer && item.isTargetExempt) {
+          newFinRecords.push({
+            employeeId: empId,
+            record: {
+              id: 'FIN-COMM-PAY-RST-' + Math.random().toString(36).substr(2, 9),
+              date: invoice.date,
+              type: 'commission_payout',
+              amount: commAmt,
+              treasuryId: cashTreasuryId,
+              note: `صرف عمولة فورية من الدرج: ${item.serviceName || 'خدمة'} (فاتورة #${invoice.id})`
+            }
+          });
+          restoredTrxs.push({
+            id: `TRX-COMM-${invoice.id}-${idx}`,
+            salonId: settings.salonId,
+            date: ensureLocalDateTimeStr(invoice.date),
+            type: 'out',
+            amount: commAmt,
+            category: 'commission_payout',
+            description: `صرف عمولة فورية من الدرج - ${item.serviceName || 'خدمة'} (فاتورة #${invoice.id})`,
+            treasury: cashTreasuryId,
+            treasuryId: cashTreasuryId,
+            branchId: invBranchId,
+            shiftId: invoice.shiftId,
+            shiftCode: invoice.shiftCode,
+            shiftDate: invoice.shiftDate,
+            invoiceId: invoice.id,
+            invoice_id: invoice.id,
+            createdBy: invActorName,
+            userName: invActorName
+          } as any);
+        }
+      }
+      if (item.referralEmployeeId && Number(item.referralCommissionAmount || 0) > 0) {
+        newFinRecords.push({
+          employeeId: item.referralEmployeeId,
+          record: {
+            id: 'FIN-REF-RST-' + Math.random().toString(36).substr(2, 9),
+            date: invoice.date,
+            type: 'referral_commission',
+            amount: Number(item.referralCommissionAmount),
+            note: `عمولة فتح شغل (إحالة): ${item.serviceName || 'خدمة'} (فاتورة #${invoice.id})`
+          }
+        });
+      }
+    });
+    if (newFinRecords.length > 0) {
+      setEmployees(prev => (prev || []).map(emp => {
+        const myRecs = newFinRecords.filter(r => r.employeeId === emp.id).map(r => r.record);
+        if (myRecs.length === 0) return emp;
+        const updatedEmp = { ...emp, financialRecords: [...(emp.financialRecords || []), ...myRecs] };
+        DB.saveEmployee(updatedEmp, settings.salonId).catch(() => {});
+        return updatedEmp;
+      }));
+    }
+
+    if (restoredTrxs.length > 0) {
+      setTransactions(prev => [...(prev || []), ...restoredTrxs]);
+      await DB.saveTransactions(restoredTrxs, settings.salonId);
+    }
+
+    // 5. Re-apply client cashback
+    if (invoice.clientId || invoice.clientPhone) {
+      const usedCb = Number(invoice.cashbackUsed || 0);
+      const earnedCb = computeInvoiceEarnedCashback(invoice);
+      const netDelta = earnedCb - usedCb;
+      if (Math.abs(netDelta) > 0.001) {
+        setClients(prev => (prev || []).map(cl => {
+          const isMatch = (invoice.clientId && cl.id === invoice.clientId) ||
+            (!invoice.clientId && invoice.clientPhone && cl.phone?.trim() === invoice.clientPhone.trim());
+          if (!isMatch) return cl;
+          const curBal = Number(cl.cashback !== undefined ? cl.cashback : (cl.loyaltyPoints || 0));
+          const nextBal = Math.max(0, Number((curBal + netDelta).toFixed(2)));
+          const updatedCl = { ...cl, loyaltyPoints: nextBal, cashback: nextBal };
+          DB.saveClient(updatedCl, settings.salonId).catch(() => {});
+          return updatedCl;
+        }));
+      }
+    }
+
+    // 6. Re-mark linked booking as completed & paid
+    if (invoice.bookingId) {
+      setBookings(prev => (prev || []).map(b =>
+        b.id === invoice.bookingId ? { ...b, status: 'completed', isPaid: true, invoiceId: invoice.id } : b
+      ));
+      DB.patch('bookings', invoice.bookingId, { status: 'completed', is_paid: true, invoice_id: invoice.id }).catch(() => {});
+    }
+  }, [activeBranchId, computeInvoiceEarnedCashback, currentUser, settings]);
 
   // Global listener for invoice deletions across modules / sidecars
   useEffect(() => {
@@ -3241,28 +3665,48 @@ export default function App() {
           }
         });
       }
-      // ب. استبعاد حركات المخزون السابقة الخاصة بهذه الفاتورة
+      // ب. استبعاد حركات المخزون السابقة الخاصة بهذه الفاتورة (محلياً وفي قاعدة البيانات)
       setItemMovements(prev => prev.filter(m => m.referenceId !== invoiceWithBranch.id));
+      DB.deleteItemMovementsByReferenceId(invoiceWithBranch.id).catch(() => {});
 
-      // ج. استبعاد السجلات المالية وعمولات الموظفين المسجلة سابقاً للفاتورة
+      // ج. استبعاد السجلات المالية وعمولات الموظفين المسجلة سابقاً للفاتورة (بما فيها السجلات القديمة)
+      const oldInvEmpIds = new Set<string>();
+      (existingOldInvoice.items || []).forEach(it => {
+        if (it.employeeId) oldInvEmpIds.add(it.employeeId);
+        if (it.referralEmployeeId) oldInvEmpIds.add(it.referralEmployeeId);
+      });
       setEmployees(prev => prev.map(emp => {
         if (!emp.financialRecords || emp.financialRecords.length === 0) return emp;
-        const filtered = emp.financialRecords.filter(r => !r.note?.includes(invoiceWithBranch.id));
+        const filtered = emp.financialRecords.filter(r => {
+          if (r.note?.includes(invoiceWithBranch.id)) return false;
+          if (
+            oldInvEmpIds.has(emp.id) &&
+            r.date === existingOldInvoice.date &&
+            (r.type === 'commission' || r.type === 'referral_commission' || r.type === 'commission_payout')
+          ) {
+            return false;
+          }
+          return true;
+        });
         if (filtered.length !== emp.financialRecords.length) {
           const updatedEmp = { ...emp, financialRecords: filtered };
-          DB.saveEmployee(updatedEmp).catch(() => {});
+          DB.saveEmployee(updatedEmp, settings.salonId).catch(() => {});
           return updatedEmp;
         }
         return emp;
       }));
 
-      // د. استرجاع نقاط الكاش باك إذا تم استخدامها سابقاً
-      if (existingOldInvoice.cashbackUsed && existingOldInvoice.clientId) {
+      // د. استرجاع نقاط الكاش باك المستخدمة وخصم الكاش باك المكتسب من الفاتورة القديمة قبل تطبيق الجديدة
+      const oldUsedCb = Number(existingOldInvoice.cashbackUsed || 0);
+      const oldEarnedCb = computeInvoiceEarnedCashback(existingOldInvoice);
+      const oldCbDelta = oldUsedCb - oldEarnedCb;
+      if (Math.abs(oldCbDelta) > 0.001 && existingOldInvoice.clientId) {
         setClients(prev => prev.map(cl => {
           if (cl.id === existingOldInvoice.clientId) {
-            const restoredPts = (cl.loyaltyPoints || 0) + existingOldInvoice.cashbackUsed!;
+            const curBal = Number(cl.cashback !== undefined ? cl.cashback : (cl.loyaltyPoints || 0));
+            const restoredPts = Math.max(0, Number((curBal + oldCbDelta).toFixed(2)));
             const updatedCl = { ...cl, loyaltyPoints: restoredPts, cashback: restoredPts };
-            DB.saveClient(updatedCl).catch(() => {});
+            DB.saveClient(updatedCl, settings.salonId).catch(() => {});
             return updatedCl;
           }
           return cl;
@@ -3331,7 +3775,7 @@ export default function App() {
                 date: invoice.date,
                 type: 'commission',
                 amount: prod.commission * (item.quantity || 1),
-                note: `عمولة بيع منتج: ${prod.name}`
+                note: `عمولة بيع منتج: ${prod.name} (فاتورة #${invoice.id})`
               }
             });
           }
@@ -3368,7 +3812,7 @@ export default function App() {
                  date: invoice.date,
                  type: 'commission',
                  amount: commAmount,
-                 note: `عمولة تنفيذ خدمة: ${item.serviceName || srv?.name || 'خدمة'}${isExempt ? ' (مستثناة من التارجت - صرف فوري)' : ''}`
+                 note: `عمولة تنفيذ خدمة: ${item.serviceName || srv?.name || 'خدمة'}${isExempt ? ' (مستثناة من التارجت - صرف فوري)' : ''} (فاتورة #${invoice.id})`
                }
              });
 
@@ -3419,7 +3863,7 @@ export default function App() {
                date: invoice.date,
                type: 'referral_commission',
                amount: refCommAmount,
-               note: `عمولة فتح شغل (إحالة): ${item.serviceName || srv?.name || 'خدمة'}${isSelfReferral ? ' (إحالة وتنفيذ ذاتي)' : ''}`
+               note: `عمولة فتح شغل (إحالة): ${item.serviceName || srv?.name || 'خدمة'}${isSelfReferral ? ' (إحالة وتنفيذ ذاتي)' : ''} (فاتورة #${invoice.id})`
              }
            });
          }
@@ -3428,7 +3872,16 @@ export default function App() {
 
     if (updatedProducts.length > 0) {
       setProducts(updatedProducts);
-      if (newMovements.length > 0) setItemMovements([...itemMovements, ...newMovements]);
+      // Persist modified product stocks to Supabase
+      updatedProducts.forEach((p, idx) => {
+        if (p !== products[idx]) {
+          DB.saveProduct(p, settings.salonId).catch(err => console.error('Error persisting updated product stock:', err));
+        }
+      });
+      if (newMovements.length > 0) {
+        setItemMovements([...itemMovements, ...newMovements]);
+        newMovements.forEach(m => DB.saveItemMovement(m, settings.salonId).catch(() => {}));
+      }
     }
     
     if (newFinancialRecords.length > 0) {
@@ -4063,6 +4516,8 @@ export default function App() {
             invoices={isAdminOrFullAccess ? salonInvoices : branchInvoices} 
             setInvoices={handleSetInvoices} 
             onDeleteInvoice={handleDeleteInvoice}
+            onCancelInvoice={handleCancelInvoiceFull}
+            onRestoreInvoice={handleRestoreInvoiceFull}
             transactions={isAdminOrFullAccess ? salonTransactions : branchTransactions} 
             setTransactions={handleSetTransactions} 
             clients={isAdminOrFullAccess ? salonClients : branchClients} 
