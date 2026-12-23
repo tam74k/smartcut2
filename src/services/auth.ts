@@ -497,8 +497,24 @@ export class AuthService {
     return this.getCurrentUser();
   }
 
+  public static setRememberMe(remember: boolean): void {
+    try {
+      localStorage.setItem('smartcut_remember_me', remember ? '1' : '0');
+      sessionStorage.setItem('smartcut_tab_session_active', '1');
+    } catch {}
+  }
+
   public static getCurrentUser(): AppUser | null {
     if (this.currentUser) return this.currentUser;
+    try {
+      // If user chose NOT to "Remember Me" and closed the browser (sessionStorage cleared), enforce re-login
+      const rememberFlag = localStorage.getItem('smartcut_remember_me');
+      const tabActive = sessionStorage.getItem('smartcut_tab_session_active');
+      if (rememberFlag === '0' && !tabActive) {
+        this.logout();
+        return null;
+      }
+    } catch {}
     const session = localStorage.getItem(STORAGE_KEYS.SESSION);
     if (!session) return null;
     try {
@@ -590,9 +606,13 @@ export class AuthService {
     }
   }
 
-  public static setSession(user: AppUser) {
+  public static setSession(user: AppUser, rememberMe?: boolean) {
     this.currentUser = user;
     try {
+      if (rememberMe !== undefined) {
+        localStorage.setItem('smartcut_remember_me', rememberMe ? '1' : '0');
+      }
+      sessionStorage.setItem('smartcut_tab_session_active', '1');
       const sig = this.computeSessionSignature(user);
       const targetSalonId = user.salonId || (user as any).salon_id;
       localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify({ 
@@ -783,6 +803,10 @@ export class AuthService {
     localStorage.removeItem(STORAGE_KEYS.SESSION);
     localStorage.removeItem('smartcut_current_user');
     localStorage.removeItem('smartcut_active_salon_id');
+    localStorage.removeItem('smartcut_remember_me');
+    try {
+      sessionStorage.removeItem('smartcut_tab_session_active');
+    } catch {}
   }
 
   public static canAccess(screen: string, user?: AppUser | null): boolean {

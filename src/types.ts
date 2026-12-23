@@ -1131,6 +1131,7 @@ export interface AppSettings {
   paperSize: '80mm' | '58mm' | 'a4';
   invoiceLanguage?: 'ar' | 'en'; // لغة الفاتورة وإيصال الحجز وتذكرة الدور ورسالة واتساب (الافتراضي: عربي)
   showTechnicianOnInvoice?: boolean; // إظهار اسم الفني/الموظف منفذ الخدمة في فاتورة العميل (الافتراضي: لا)
+  idleLogoutMinutes?: number; // مدة الخمول بالدقائق قبل تسجيل الخروج التلقائي (0 = معطل)
   printAutomatically: boolean;
   // Network / Kiosk Thermal Printer Settings (إعدادات طابعة الانتظار بالشبكة)
   thermalPrinterIp?: string; // عنوان IP الخاص بالطابعة أو الجهاز المتصل بها في الشبكة

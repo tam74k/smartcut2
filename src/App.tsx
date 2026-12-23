@@ -134,6 +134,8 @@ export default function App() {
   const [isCloudConnected, setIsCloudConnected] = useState(false);
   const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>(() => OfflineSyncQueue.getState());
   const [showSyncedToast, setShowSyncedToast] = useState(false);
+  const [idleWarningSecondsLeft, setIdleWarningSecondsLeft] = useState<number | null>(null);
+  const lastUserActivityRef = useRef<number>(Date.now());
 
   useEffect(() => {
     let prevPending = OfflineSyncQueue.getState().pendingCount;
@@ -152,6 +154,52 @@ export default function App() {
       if (timer) clearTimeout(timer);
     };
   }, []);
+
+  // Idle Auto-Logout Tracker (when settings.idleLogoutMinutes > 0)
+  useEffect(() => {
+    const idleMinutes = Number(settings.idleLogoutMinutes || 0);
+    if (!currentUser || idleMinutes <= 0 || currentUser.role === 'kiosk') {
+      setIdleWarningSecondsLeft(null);
+      return;
+    }
+
+    lastUserActivityRef.current = Date.now();
+    let lastThrottle = 0;
+
+    const markActivity = () => {
+      const now = Date.now();
+      if (now - lastThrottle < 1000) return;
+      lastThrottle = now;
+      // Only auto-reset if the 30s warning modal is NOT already showing (user clicks "متابعة العمل" to dismiss)
+      lastUserActivityRef.current = now;
+    };
+
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    events.forEach(ev => window.addEventListener(ev, markActivity, { passive: true }));
+
+    const limitMs = idleMinutes * 60 * 1000;
+    const warningThresholdMs = Math.max(0, limitMs - 30000);
+
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - lastUserActivityRef.current;
+      if (elapsed >= limitMs) {
+        clearInterval(interval);
+        setIdleWarningSecondsLeft(null);
+        AuthService.logout();
+        setCurrentUser(null);
+      } else if (elapsed >= warningThresholdMs) {
+        const secsLeft = Math.max(1, Math.ceil((limitMs - elapsed) / 1000));
+        setIdleWarningSecondsLeft(secsLeft);
+      } else {
+        setIdleWarningSecondsLeft(prev => (prev !== null ? null : prev));
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      events.forEach(ev => window.removeEventListener(ev, markActivity));
+    };
+  }, [currentUser, settings.idleLogoutMinutes]);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [showTursoModal, setShowTursoModal] = useState(false);
   const [isDbLoading, setIsDbLoading] = useState(false);
@@ -5763,6 +5811,48 @@ export default function App() {
                 >
                   <X size={14} />
                 </button>
+              </div>
+            )}
+
+            {/* Idle Auto-Logout 30-Second Warning Modal */}
+            {idleWarningSecondsLeft !== null && (
+              <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[9999] flex items-center justify-center p-4 print:hidden" dir="rtl">
+                <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 space-y-4 border border-amber-200 animate-in fade-in zoom-in-95">
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <Clock size={22} />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-sm text-slate-900">تنبيه خمول الجلسة</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        سيتم تسجيل الخروج تلقائياً خلال <span className="font-mono font-black text-rose-600">{idleWarningSecondsLeft}</span> ثانية لعدم وجود نشاط.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        lastUserActivityRef.current = Date.now();
+                        setIdleWarningSecondsLeft(null);
+                      }}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black cursor-pointer transition-colors shadow-sm"
+                    >
+                      متابعة العمل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIdleWarningSecondsLeft(null);
+                        AuthService.logout();
+                        setCurrentUser(null);
+                      }}
+                      className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      خروج الآن
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 

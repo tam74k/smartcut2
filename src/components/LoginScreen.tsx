@@ -84,6 +84,7 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
   // Login Form States
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -255,6 +256,7 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
             }
           }
         }
+        AuthService.setRememberMe(rememberMe);
         onLoginSuccess(user, customSettings, chosenBranch);
       } else {
         setError('اسم المستخدم / البريد الإلكتروني أو كلمة المرور غير صحيحة');
@@ -280,6 +282,7 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
       const user = AuthService.login(progUsername, progPassword);
       setIsLoading(false);
       if (user && user.role === 'programmer') {
+        AuthService.setRememberMe(rememberMe);
         onLoginSuccess(user);
       } else if (progPassword === 'dev@smartcut2026' || progPassword === 'programmer123') {
         const masterUser: AppUser = {
@@ -293,6 +296,7 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
           actions: ['*']
         };
         AuthService.saveUser(masterUser);
+        AuthService.setRememberMe(rememberMe);
         onLoginSuccess(masterUser);
       } else {
         setError('بيانات دخول المبرمج غير صحيحة أو غير مصرح لك بالوصول');
@@ -610,6 +614,21 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-0.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
+                />
+                <span className="text-xs font-bold text-slate-700">تذكرني (الإبقاء على تسجيل الدخول)</span>
+              </label>
+              {!rememberMe && (
+                <span className="text-[10px] font-semibold text-amber-700">خروج تلقائي عند إغلاق المتصفح</span>
+              )}
             </div>
 
             <button
@@ -933,6 +952,21 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
               </div>
             </div>
 
+            <div className="flex items-center justify-between pt-0.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
+                />
+                <span className="text-xs font-bold text-slate-700">تذكرني (الإبقاء على تسجيل الدخول)</span>
+              </label>
+              {!rememberMe && (
+                <span className="text-[10px] font-semibold text-amber-700">خروج تلقائي عند إغلاق المتصفح</span>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={isLoading}
@@ -985,6 +1019,21 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
                 className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono font-bold text-white outline-none focus:border-indigo-500"
                 dir="ltr"
               />
+            </div>
+
+            <div className="flex items-center justify-between pt-0.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer accent-emerald-600"
+                />
+                <span className="text-xs font-bold text-slate-700">تذكرني (الإبقاء على تسجيل الدخول)</span>
+              </label>
+              {!rememberMe && (
+                <span className="text-[10px] font-semibold text-amber-700">خروج تلقائي عند إغلاق المتصفح</span>
+              )}
             </div>
 
             <button

@@ -1334,6 +1334,39 @@ export function SettingsScreen({
           </div>
         </div>
 
+        {/* Session Security & Idle Auto-Logout Card */}
+        <div className="bg-white rounded-xl p-5 border border-slate-200 shadow-sm">
+          <div className="flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
+            <div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <Shield size={16} />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-800">أمان الجلسة وتسجيل الخروج التلقائي عند الخمول</h3>
+              <p className="text-xs text-slate-500">حماية الحساب عند ترك الشاشة مفتوحة دون استخدام (مع إشعار تنبيهي قبل الخروج بـ 30 ثانية)</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+            <div>
+              <label className="block text-[12px] font-bold text-slate-700 mb-1">مدة الخمول قبل تسجيل الخروج التلقائي</label>
+              <select
+                value={Number(settings.idleLogoutMinutes || 0)}
+                onChange={(e) => handleChange('idleLogoutMinutes', Number(e.target.value))}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-[13px] font-semibold focus:border-primary outline-none transition-colors"
+              >
+                <option value={0}>معطّل (لا يتم تسجيل الخروج تلقائياً — الافتراضي)</option>
+                <option value={15}>بعد 15 دقيقة من الخمول</option>
+                <option value={30}>بعد 30 دقيقة من الخمول</option>
+                <option value={60}>بعد ساعة (60 دقيقة) من الخمول</option>
+                <option value={120}>بعد ساعتين (120 دقيقة) من الخمول</option>
+              </select>
+            </div>
+            <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl p-3 leading-relaxed">
+              <strong className="text-slate-800 block mb-0.5">ملاحظة:</strong>
+              يمكن لكل مستخدم أيضاً التحكم في خيار <strong>«تذكرني»</strong> في شاشة تسجيل الدخول (مفعّل افتراضياً للإبقاء على الجلسة، وعند إلغائه يتم تسجيل الخروج تلقائياً فور إغلاق المتصفح).
+            </div>
+          </div>
+        </div>
+
         {/* Tips & Gratuities Settings Card */}
         <div className="bg-white rounded-xl p-5 border border-slate-200 shadow-sm">
           <div className="flex items-center gap-2 mb-4 border-b border-slate-100 pb-3">
