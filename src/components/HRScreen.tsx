@@ -3493,12 +3493,16 @@ export function HRScreen({
     let executionCount = 0;
     let referralCount = 0;
 
-    // Filter invoices: within date range, non-cancelled, and strictly paid only
+    // Filter invoices: within date range, non-cancelled, and paid (full or partial)
     const validInvoices = invoices.filter(inv => {
       const isCancelled = inv.status === 'cancelled' || (inv as any).is_cancelled || (inv as any).isCancelled || inv.status === 'refunded';
       if (isCancelled) return false;
 
-      const isPaid = inv.status === 'completed' || (inv.status !== 'unpaid' && (Number((inv as any).remaining) || 0) <= 0);
+      const isPaid =
+        inv.status === 'completed' ||
+        inv.status === 'partially_paid' ||
+        Number((inv as any).paid ?? (inv as any).paidAmount ?? 0) > 0 ||
+        (inv.status !== 'unpaid' && inv.status !== 'deferred' && (Number((inv as any).remaining) || 0) <= 0);
       if (!isPaid) return false;
 
       const rawDate = inv.date || (inv as any).created_at || (inv as any).createdAt || '';
@@ -5569,10 +5573,17 @@ export function HRScreen({
                           <span className="text-[10px] text-emerald-600 mr-0.5">{settings.currency}</span>
                         </td>
                         <td className="p-3 text-center">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black">
-                            <Check size={12} />
-                            <span>مسددة</span>
-                          </span>
+                          {row.invoiceStatus === 'partially_paid' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-black">
+                              <Clock size={12} />
+                              <span>مسددة جزئياً</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black">
+                              <Check size={12} />
+                              <span>مسددة</span>
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))
