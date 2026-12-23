@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { OfflineSyncQueue } from './offlineSyncQueue';
 
 // ==============================================================================
 // بيانات الاتصال بـ Supabase — SmartCut V2 Pro (Singleton REST Client Instance)
@@ -46,7 +47,8 @@ function getTenantIdForHeaders(): string | null {
 }
 
 // Custom secure fetch wrapper that injects x-salon-id into PostgREST calls automatically
-const secureFetch: typeof fetch = (input, init = {}) => {
+// and reports real connectivity drops/recovery to OfflineSyncQueue (even when WiFi stays on without ISP)
+const secureFetch: typeof fetch = async (input, init = {}) => {
   const tenantId = getTenantIdForHeaders();
   if (tenantId) {
     const headers = new Headers(init.headers || {});
@@ -55,7 +57,18 @@ const secureFetch: typeof fetch = (input, init = {}) => {
     }
     init.headers = headers;
   }
-  return fetch(input, init);
+  try {
+    const res = await fetch(input, init);
+    if (res.status >= 502 && res.status <= 504) {
+      OfflineSyncQueue.recordNetworkFailure();
+    } else if (res.ok) {
+      OfflineSyncQueue.recordNetworkSuccess();
+    }
+    return res;
+  } catch (err) {
+    OfflineSyncQueue.recordNetworkFailure();
+    throw err;
+  }
 };
 
 let supabaseClient: SupabaseClient | null = null;

@@ -10,8 +10,9 @@ import {
   UsersRound, List, Menu, X, Printer, Package, Truck, 
   ShoppingCart, ClipboardList, Shield, User as UserIcon, Sparkles, BarChart3, Boxes, Bot,
   AlertCircle, Smartphone, ShieldAlert, ShieldCheck, Tag, HeartHandshake, Briefcase, Fingerprint, Radio,
-  Key, AlertTriangle, Clock, Lock, ChevronUp, ChevronDown, Zap, MessageSquare, Hourglass, Sliders, TableProperties, CalendarClock
+  Key, AlertTriangle, Clock, Lock, ChevronUp, ChevronDown, Zap, MessageSquare, Hourglass, Sliders, TableProperties, CalendarClock, WifiOff, RefreshCw, CheckCircle2
 } from 'lucide-react';
+import { OfflineSyncQueue, OfflineSyncState } from './services/offlineSyncQueue';
 import { DailySheetScreen } from './components/DailySheetScreen';
 import { ShiftsScreen } from './components/ShiftsScreen';
 import { POSScreen } from './components/POSScreen';
@@ -131,6 +132,26 @@ export default function App() {
     }
   };
   const [isCloudConnected, setIsCloudConnected] = useState(false);
+  const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>(() => OfflineSyncQueue.getState());
+  const [showSyncedToast, setShowSyncedToast] = useState(false);
+
+  useEffect(() => {
+    let prevPending = OfflineSyncQueue.getState().pendingCount;
+    let timer: any = null;
+    const unsub = OfflineSyncQueue.subscribe((next) => {
+      setOfflineSyncState(next);
+      if (prevPending > 0 && next.pendingCount === 0 && !next.isSyncing && next.isOnline) {
+        setShowSyncedToast(true);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => setShowSyncedToast(false), 5000);
+      }
+      prevPending = next.pendingCount;
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [showTursoModal, setShowTursoModal] = useState(false);
   const [isDbLoading, setIsDbLoading] = useState(false);
@@ -5234,6 +5255,61 @@ export default function App() {
                 </div>
               </div>
             ) : null}
+
+            {/* Offline / Pending Sync Status Banner */}
+            {(!offlineSyncState.isOnline || offlineSyncState.pendingCount > 0 || offlineSyncState.isSyncing) && (
+              <div
+                className={`px-4 py-2 text-xs font-bold flex flex-wrap items-center justify-between gap-2 border-b print:hidden shrink-0 ${
+                  !offlineSyncState.isOnline
+                    ? 'bg-amber-50 border-amber-300 text-amber-950'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-950'
+                }`}
+                dir="rtl"
+              >
+                <div className="flex items-center gap-2">
+                  {!offlineSyncState.isOnline ? (
+                    <WifiOff size={15} className="text-amber-600 shrink-0" />
+                  ) : (
+                    <RefreshCw size={15} className={`text-indigo-600 shrink-0 ${offlineSyncState.isSyncing ? 'animate-spin' : ''}`} />
+                  )}
+                  <span>
+                    {!offlineSyncState.isOnline
+                      ? `انقطع الاتصال بالإنترنت — يتم حفظ بياناتك محلياً بأمان${offlineSyncState.pendingCount > 0 ? ` (${offlineSyncState.pendingCount} عملية بانتظار المزامنة)` : ''} وستُرفع تلقائياً فور عودة الاتصال.`
+                      : offlineSyncState.isSyncing
+                        ? `عاد الاتصال بالإنترنت — جارٍ مزامنة ${offlineSyncState.pendingCount} عملية محفوظة مع قاعدة البيانات...`
+                        : `يوجد ${offlineSyncState.pendingCount} عملية محفوظة محلياً بانتظار المزامنة مع قاعدة البيانات.`}
+                  </span>
+                </div>
+                {offlineSyncState.isOnline && offlineSyncState.pendingCount > 0 && !offlineSyncState.isSyncing && (
+                  <button
+                    type="button"
+                    onClick={() => OfflineSyncQueue.flush()}
+                    className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw size={12} />
+                    <span>مزامنة الآن</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {showSyncedToast && offlineSyncState.isOnline && offlineSyncState.pendingCount === 0 && (
+              <div className="px-4 py-2 text-xs font-bold flex items-center justify-between gap-2 bg-emerald-50 border-b border-emerald-200 text-emerald-900 print:hidden shrink-0" dir="rtl">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+                  <span>
+                    تمت مزامنة جميع البيانات المحفوظة محلياً ({offlineSyncState.lastSyncedCount} عملية) مع قاعدة البيانات بنجاح.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSyncedToast(false)}
+                  className="text-emerald-700 hover:text-emerald-950 p-0.5 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
 
             {renderScreen()}
           </div>

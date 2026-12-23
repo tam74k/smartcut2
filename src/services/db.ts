@@ -1,4 +1,5 @@
 import { SupabaseService } from './supabase';
+import { OfflineSyncQueue, OfflineOpName } from './offlineSyncQueue';
 import { dataUrlToBlob } from '../utils/imageUpload';
 import { HeldInvoice, MakeupArtist, Booking, Transaction } from '../types';
 import { sealUserRecord, hashPassword } from '../utils/securityCrypto';
@@ -6541,4 +6542,96 @@ export function dbTransactionToApp(row: any): any {
     userId: row.userId || row.user_id || undefined
   };
 }
+
+// ============================================================
+// Offline-First Auto-Queue Wrapper for all critical DB writes
+// ============================================================
+(() => {
+  const OFFLINE_OPS: OfflineOpName[] = [
+    'saveInvoice',
+    'saveTransaction',
+    'saveTransactions',
+    'saveBooking',
+    'saveClient',
+    'saveEmployee',
+    'saveService',
+    'saveProduct',
+    'saveTip',
+    'saveSettings',
+    'saveSalesReturn',
+    'savePurchase',
+    'saveExpense',
+    'patch'
+  ];
+
+  const rawOps: Partial<Record<OfflineOpName, (...args: any[]) => Promise<any>>> = {};
+
+  const getFallbackValue = (op: OfflineOpName, args: any[]) => {
+    if (op === 'patch' || op === 'saveTransactions') return true;
+    if (op === 'saveSettings') return args[1] ?? true;
+    return args[0] ?? true;
+  };
+
+  const getDedupeKey = (op: OfflineOpName, args: any[]): string | undefined => {
+    if (op === 'saveTransactions') {
+      const list = Array.isArray(args[0]) ? args[0] : [];
+      const firstId = list[0]?.id;
+      return firstId ? `batch:${firstId}:${list.length}` : undefined;
+    }
+    if (op === 'patch') {
+      return args[0] && args[1] ? `${args[0]}:${args[1]}` : undefined;
+    }
+    if (op === 'saveSettings') {
+      return args[0] ? `settings:${args[0]}` : 'settings:default';
+    }
+    const entity = args[0];
+    return entity?.id ? String(entity.id) : undefined;
+  };
+
+  OFFLINE_OPS.forEach((op) => {
+    const originalFn = (DB as any)[op];
+    if (typeof originalFn !== 'function') return;
+
+    const boundOriginal = originalFn.bind(DB);
+    rawOps[op] = boundOriginal;
+
+    (DB as any)[op] = async (...args: any[]) => {
+      // When the queue itself is replaying, execute directly against Supabase
+      if (OfflineSyncQueue.isFlushing()) {
+        return boundOriginal(...args);
+      }
+
+      const fallbackVal = getFallbackValue(op, args);
+      const dedupeKey = getDedupeKey(op, args);
+
+      // 1. Fast path when browser is already offline
+      if (OfflineSyncQueue.isOffline()) {
+        OfflineSyncQueue.enqueue(op, args, dedupeKey);
+        return fallbackVal;
+      }
+
+      // 2. Online path with automatic offline fallback on network/ISP failure
+      try {
+        const res = await boundOriginal(...args);
+        if ((res === null || res === false) && (OfflineSyncQueue.isOffline() || OfflineSyncQueue.hadRecentNetworkFailure(8000))) {
+          OfflineSyncQueue.enqueue(op, args, dedupeKey);
+          return fallbackVal;
+        }
+        return res;
+      } catch (err) {
+        if (OfflineSyncQueue.isNetworkError(err)) {
+          OfflineSyncQueue.enqueue(op, args, dedupeKey);
+          return fallbackVal;
+        }
+        throw err;
+      }
+    };
+  });
+
+  OfflineSyncQueue.registerExecutor(async (op, args) => {
+    const fn = rawOps[op];
+    if (!fn) return true;
+    return fn(...args);
+  });
+})();
 
