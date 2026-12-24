@@ -154,52 +154,6 @@ export default function App() {
       if (timer) clearTimeout(timer);
     };
   }, []);
-
-  // Idle Auto-Logout Tracker (when settings.idleLogoutMinutes > 0)
-  useEffect(() => {
-    const idleMinutes = Number(settings.idleLogoutMinutes || 0);
-    if (!currentUser || idleMinutes <= 0 || currentUser.role === 'kiosk') {
-      setIdleWarningSecondsLeft(null);
-      return;
-    }
-
-    lastUserActivityRef.current = Date.now();
-    let lastThrottle = 0;
-
-    const markActivity = () => {
-      const now = Date.now();
-      if (now - lastThrottle < 1000) return;
-      lastThrottle = now;
-      // Only auto-reset if the 30s warning modal is NOT already showing (user clicks "متابعة العمل" to dismiss)
-      lastUserActivityRef.current = now;
-    };
-
-    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
-    events.forEach(ev => window.addEventListener(ev, markActivity, { passive: true }));
-
-    const limitMs = idleMinutes * 60 * 1000;
-    const warningThresholdMs = Math.max(0, limitMs - 30000);
-
-    const interval = setInterval(() => {
-      const elapsed = Date.now() - lastUserActivityRef.current;
-      if (elapsed >= limitMs) {
-        clearInterval(interval);
-        setIdleWarningSecondsLeft(null);
-        AuthService.logout();
-        setCurrentUser(null);
-      } else if (elapsed >= warningThresholdMs) {
-        const secsLeft = Math.max(1, Math.ceil((limitMs - elapsed) / 1000));
-        setIdleWarningSecondsLeft(secsLeft);
-      } else {
-        setIdleWarningSecondsLeft(prev => (prev !== null ? null : prev));
-      }
-    }, 1000);
-
-    return () => {
-      clearInterval(interval);
-      events.forEach(ev => window.removeEventListener(ev, markActivity));
-    };
-  }, [currentUser, settings.idleLogoutMinutes]);
   const [isTursoConnected, setIsTursoConnected] = useState(false);
   const [showTursoModal, setShowTursoModal] = useState(false);
   const [isDbLoading, setIsDbLoading] = useState(false);
@@ -409,6 +363,51 @@ export default function App() {
       treasuries: DEFAULT_INITIAL_TREASURIES
     };
   });
+
+  // Idle Auto-Logout Tracker (when settings.idleLogoutMinutes > 0)
+  useEffect(() => {
+    const idleMinutes = Number(settings.idleLogoutMinutes || 0);
+    if (!currentUser || idleMinutes <= 0 || currentUser.role === 'kiosk') {
+      setIdleWarningSecondsLeft(null);
+      return;
+    }
+
+    lastUserActivityRef.current = Date.now();
+    let lastThrottle = 0;
+
+    const markActivity = () => {
+      const now = Date.now();
+      if (now - lastThrottle < 1000) return;
+      lastThrottle = now;
+      lastUserActivityRef.current = now;
+    };
+
+    const events = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'click'];
+    events.forEach(ev => window.addEventListener(ev, markActivity, { passive: true }));
+
+    const limitMs = idleMinutes * 60 * 1000;
+    const warningThresholdMs = Math.max(0, limitMs - 30000);
+
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - lastUserActivityRef.current;
+      if (elapsed >= limitMs) {
+        clearInterval(interval);
+        setIdleWarningSecondsLeft(null);
+        AuthService.logout();
+        setCurrentUser(null);
+      } else if (elapsed >= warningThresholdMs) {
+        const secsLeft = Math.max(1, Math.ceil((limitMs - elapsed) / 1000));
+        setIdleWarningSecondsLeft(secsLeft);
+      } else {
+        setIdleWarningSecondsLeft(prev => (prev !== null ? null : prev));
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      events.forEach(ev => window.removeEventListener(ev, markActivity));
+    };
+  }, [currentUser, settings.idleLogoutMinutes]);
 
   // SaaS Subscription & Branches State
   const [subscription, setSubscription] = useState<SaaSSubscription>(() => {
