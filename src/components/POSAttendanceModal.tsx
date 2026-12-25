@@ -2,10 +2,11 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { 
   X, Check, Clock, UserCheck, UserX, Calendar, AlertCircle, 
   Search, Palmtree, FileClock, Trash2, CheckCircle2, 
-  Loader2, Sparkles, ChevronRight, Filter, Info
+  Loader2, Sparkles, ChevronRight, Filter, Info, Pencil
 } from 'lucide-react';
 import { Employee, FingerprintLog, AppSettings, EmployeeLeaveRecord, EmployeePermissionRecord } from '../types';
 import { DB, getFingerprintProcessedDate } from '../services/db';
+import { AuthService } from '../services/auth';
 
 interface POSAttendanceModalProps {
   isOpen: boolean;
@@ -42,6 +43,15 @@ const formatTime12h = (timeStr?: string | null): string => {
   return `${h12}:${String(m).padStart(2, '0')} ${p}`;
 };
 
+const extractTime24h = (timeStr?: string | null): string => {
+  if (!timeStr) return '';
+  const clean = timeStr.trim();
+  const timeOnly = clean.includes('T')
+    ? clean.split('T')[1].substring(0, 5)
+    : (clean.includes(' ') ? clean.split(' ')[1].substring(0, 5) : clean.substring(0, 5));
+  return /^\d{2}:\d{2}$/.test(timeOnly) ? timeOnly : '';
+};
+
 export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
   isOpen,
   onClose,
@@ -51,11 +61,28 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
   setFingerprintLogs,
   shiftDate,
   settings,
+  currentUser,
 }) => {
   const [targetDate, setTargetDate] = useState<string>(() => shiftDate || new Date().toISOString().split('T')[0]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingEmpId, setLoadingEmpId] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Inline time editing state (check_in / check_out)
+  const [editingCell, setEditingCell] = useState<{ empId: string; type: 'check_in' | 'check_out' } | null>(null);
+  const [editingTimeValue, setEditingTimeValue] = useState<string>('');
+
+  const canEditAttendanceTime = useMemo(() => {
+    if (!currentUser) return true;
+    const role = String(currentUser.role || '').toLowerCase();
+    if (role === 'owner' || role === 'admin' || role === 'programmer') return true;
+    if (Array.isArray(currentUser.actions) && (
+      currentUser.actions.includes('*') ||
+      currentUser.actions.includes('hr_manage_attendance') ||
+      currentUser.actions.includes('manage_employees_edit')
+    )) return true;
+    return AuthService.canDo('hr_manage_attendance', currentUser);
+  }, [currentUser]);
 
   // State for recording Permission (إذن)
   const [permissionModalEmp, setPermissionModalEmp] = useState<Employee | null>(null);
@@ -240,6 +267,65 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
     } catch (err: any) {
       console.error('Error saving check-out:', err);
       showFeedback('تعذر حفظ تسجيل الانصراف: ' + (err?.message || 'خطأ غير معروف'), 'error');
+    } finally {
+      setLoadingEmpId(null);
+    }
+  };
+
+  // 2B. تعديل أو إدخال وقت حضور/انصراف مخصص مباشرة داخل الخلية
+  const handleStartEditTime = (emp: Employee, type: 'check_in' | 'check_out', existingLog?: FingerprintLog) => {
+    if (!canEditAttendanceTime) return;
+    const existingHHMM = extractTime24h(existingLog?.timestamp);
+    const now = new Date();
+    const fallbackNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const defaultTime = existingHHMM || (type === 'check_in' ? (emp.checkInTime || fallbackNow) : (emp.checkOutTime || fallbackNow));
+    setEditingCell({ empId: emp.id, type });
+    setEditingTimeValue(defaultTime.substring(0, 5));
+  };
+
+  const handleSaveCustomTime = async (emp: Employee, type: 'check_in' | 'check_out') => {
+    if (!editingTimeValue || !/^\d{2}:\d{2}$/.test(editingTimeValue)) {
+      showFeedback('يرجى إدخال وقت صحيح بصيغة ساعة:دقيقة', 'error');
+      return;
+    }
+    try {
+      setLoadingEmpId(emp.id);
+      const timestamp = `${targetDate}T${editingTimeValue}:00`;
+      const logsData = employeeLogsMap.get(emp.id);
+      const existingLog = type === 'check_in' ? logsData?.checkInLog : logsData?.checkOutLog;
+      const editorName = currentUser?.name || currentUser?.username || 'الإدارة';
+      const actionLabel = type === 'check_in' ? 'الحضور' : 'الانصراف';
+
+      const updatedLog: FingerprintLog = {
+        id: existingLog ? existingLog.id : ('FP-POS-' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36)),
+        salonId: emp.salonId || settings.salonId,
+        branchId: emp.branchId || (settings as any).branchId,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        fingerprintCode: emp.fingerprintCode || ('FP-' + emp.id.slice(0, 4)),
+        timestamp,
+        type,
+        status: 'manual',
+        processedDate: targetDate,
+        processed_date: targetDate,
+        notes: `تعديل وقت ${actionLabel} يدوياً من نقطة البيع بواسطة ${editorName}`
+      };
+
+      await DB.saveFingerprintLog(updatedLog);
+
+      if (setFingerprintLogs) {
+        setFingerprintLogs(prev => {
+          const filtered = (prev || []).filter(l => l.id !== updatedLog.id);
+          return [...filtered, updatedLog];
+        });
+      }
+
+      setEditingCell(null);
+      setEditingTimeValue('');
+      showFeedback(`تم تعديل وقت ${actionLabel} للموظف "${emp.name}" إلى ${formatTime12h(timestamp)} بنجاح`);
+    } catch (err: any) {
+      console.error('Error saving custom attendance time:', err);
+      showFeedback('تعذر حفظ تعديل الوقت: ' + (err?.message || 'خطأ غير معروف'), 'error');
     } finally {
       setLoadingEmpId(null);
     }
@@ -615,12 +701,58 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
 
                         {/* 5. وقت الحضور */}
                         <td className="py-3 px-3 text-center">
-                          {checkInLog ? (
-                            <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 inline-block shadow-2xs">
-                              {checkInTimeFormatted}
-                            </span>
+                          {editingCell?.empId === emp.id && editingCell.type === 'check_in' ? (
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <input
+                                type="time"
+                                value={editingTimeValue}
+                                onChange={e => setEditingTimeValue(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') handleSaveCustomTime(emp, 'check_in');
+                                  if (e.key === 'Escape') { setEditingCell(null); setEditingTimeValue(''); }
+                                }}
+                                autoFocus
+                                className="px-1.5 py-1 bg-white border border-emerald-400 rounded-lg font-mono text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-200 w-[96px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={isLoading}
+                                onClick={() => handleSaveCustomTime(emp, 'check_in')}
+                                className="w-6 h-6 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50"
+                                title="حفظ وقت الحضور"
+                              >
+                                <Check size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setEditingCell(null); setEditingTimeValue(''); }}
+                                className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer transition-colors"
+                                title="إلغاء"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
                           ) : (
-                            <span className="font-mono text-slate-300 font-bold">--:--</span>
+                            <div className="inline-flex items-center justify-center gap-1.5">
+                              {checkInLog ? (
+                                <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 inline-block shadow-2xs">
+                                  {checkInTimeFormatted}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-slate-300 font-bold">--:--</span>
+                              )}
+                              {canEditAttendanceTime && (
+                                <button
+                                  type="button"
+                                  disabled={isLoading}
+                                  onClick={() => handleStartEditTime(emp, 'check_in', checkInLog)}
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-emerald-100 text-slate-500 hover:text-emerald-700 border border-slate-200 hover:border-emerald-300 flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40"
+                                  title="تعديل وقت الحضور"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
 
@@ -648,12 +780,58 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
 
                         {/* 7. وقت الانصراف */}
                         <td className="py-3 px-3 text-center">
-                          {checkOutLog ? (
-                            <span className="font-mono font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 inline-block shadow-2xs">
-                              {checkOutTimeFormatted}
-                            </span>
+                          {editingCell?.empId === emp.id && editingCell.type === 'check_out' ? (
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <input
+                                type="time"
+                                value={editingTimeValue}
+                                onChange={e => setEditingTimeValue(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') handleSaveCustomTime(emp, 'check_out');
+                                  if (e.key === 'Escape') { setEditingCell(null); setEditingTimeValue(''); }
+                                }}
+                                autoFocus
+                                className="px-1.5 py-1 bg-white border border-amber-400 rounded-lg font-mono text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-amber-200 w-[96px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={isLoading}
+                                onClick={() => handleSaveCustomTime(emp, 'check_out')}
+                                className="w-6 h-6 rounded-lg bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50"
+                                title="حفظ وقت الانصراف"
+                              >
+                                <Check size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setEditingCell(null); setEditingTimeValue(''); }}
+                                className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center cursor-pointer transition-colors"
+                                title="إلغاء"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
                           ) : (
-                            <span className="font-mono text-slate-300 font-bold">--:--</span>
+                            <div className="inline-flex items-center justify-center gap-1.5">
+                              {checkOutLog ? (
+                                <span className="font-mono font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 inline-block shadow-2xs">
+                                  {checkOutTimeFormatted}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-slate-300 font-bold">--:--</span>
+                              )}
+                              {canEditAttendanceTime && (
+                                <button
+                                  type="button"
+                                  disabled={isLoading}
+                                  onClick={() => handleStartEditTime(emp, 'check_out', checkOutLog)}
+                                  className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-500 hover:text-amber-700 border border-slate-200 hover:border-amber-300 flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40"
+                                  title="تعديل وقت الانصراف"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
 
