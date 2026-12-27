@@ -1132,6 +1132,7 @@ export interface AppSettings {
   invoiceLanguage?: 'ar' | 'en'; // لغة الفاتورة وإيصال الحجز وتذكرة الدور ورسالة واتساب (الافتراضي: عربي)
   showTechnicianOnInvoice?: boolean; // إظهار اسم الفني/الموظف منفذ الخدمة في فاتورة العميل (الافتراضي: لا)
   idleLogoutMinutes?: number; // مدة الخمول بالدقائق قبل تسجيل الخروج التلقائي (0 = معطل)
+  posItemOrderByBranch?: Record<string, string[]>; // ترتيب الخدمات والمنتجات المخصص في نقطة البيع لكل فرع على حدة
   printAutomatically: boolean;
   // Network / Kiosk Thermal Printer Settings (إعدادات طابعة الانتظار بالشبكة)
   thermalPrinterIp?: string; // عنوان IP الخاص بالطابعة أو الجهاز المتصل بها في الشبكة

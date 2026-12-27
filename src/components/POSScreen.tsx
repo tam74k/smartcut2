@@ -6,7 +6,8 @@ import {
   FilePlus2, Layers, Zap, AlertCircle, DollarSign, Coffee, Sliders, Save, AlertTriangle, Loader2,
   Printer, Eye, FileText, RotateCcw, Barcode, Hourglass, CheckCircle, Check,
   Wallet, Ticket, Edit3, Gift, Lock, Info, Star, UserCheck, TableProperties, MessageSquare,
-  ChevronDown, SlidersHorizontal, CalendarCheck, Award, MinusCircle
+  ChevronDown, SlidersHorizontal, CalendarCheck, Award, MinusCircle,
+  ArrowUpDown, ChevronLeft, ChevronRight, GripVertical
 } from 'lucide-react';
 import { EvolutionApiService } from '../services/evolutionApiService';
 import { 
@@ -201,6 +202,7 @@ function buildReceiptHtml(completedInvoice: Invoice, settings: AppSettings): str
 
 export function POSScreen({ 
   settings, 
+  onUpdateSettings,
   isShiftOpen, 
   shiftDate, 
   initialBooking, 
@@ -240,6 +242,7 @@ export function POSScreen({
   onNavigateTab,
 }: { 
   settings: AppSettings, 
+  onUpdateSettings?: (updater: AppSettings | ((prev: AppSettings) => AppSettings)) => void,
   branches?: Branch[],
   activeBranchId?: string,
   isShiftOpen: boolean,
@@ -285,6 +288,44 @@ export function POSScreen({
   const [posReturnModalInitialMode, setPosReturnModalInitialMode] = useState<'by_invoice' | 'general'>('by_invoice');
   const [posVoucherReturn, setPosVoucherReturn] = useState<SalesReturn | null>(null);
   const canMakeSalesReturn = AuthService.canDo('sales_return', currentUser);
+
+  // وضع تعديل ترتيب الخدمات والمنتجات في نقطة البيع (مستقل لكل فرع)
+  const [isSortMode, setIsSortMode] = useState(false);
+  const [draftSortOrder, setDraftSortOrder] = useState<string[]>([]);
+  const [draggedSortItemId, setDraggedSortItemId] = useState<string | null>(null);
+  const [dragOverSortItemId, setDragOverSortItemId] = useState<string | null>(null);
+
+  const canReorderPosItems = !isSubscriptionBlocked && (
+    !currentUser ||
+    ['owner', 'admin', 'programmer', 'manager'].includes(String(currentUser?.role || '').toLowerCase()) ||
+    AuthService.canDo('manage_settings', currentUser) ||
+    AuthService.canDo('manage_services', currentUser)
+  );
+
+  const branchOrderKey = activeBranchId || settings.branchId || 'default';
+  const savedBranchItemOrder = useMemo(() => {
+    const map = settings.posItemOrderByBranch;
+    if (!map || typeof map !== 'object') return [] as string[];
+    const arr = map[branchOrderKey];
+    return Array.isArray(arr) ? arr : [];
+  }, [settings.posItemOrderByBranch, branchOrderKey]);
+
+  const activeItemOrderMap = useMemo(() => {
+    const list = isSortMode ? draftSortOrder : savedBranchItemOrder;
+    const m = new Map<string, number>();
+    list.forEach((id, idx) => {
+      if (id && !m.has(id)) m.set(id, idx);
+    });
+    return m;
+  }, [isSortMode, draftSortOrder, savedBranchItemOrder]);
+
+  // عند تبديل الفرع يتم إغلاق وضع الترتيب تلقائياً لحماية ترتيب كل فرع على حدة
+  useEffect(() => {
+    setIsSortMode(false);
+    setDraftSortOrder([]);
+    setDraggedSortItemId(null);
+    setDragOverSortItemId(null);
+  }, [activeBranchId]);
 
   const effectiveIsShiftOpen = Boolean(
     isShiftOpen || 
@@ -3329,6 +3370,13 @@ export function POSScreen({
   const defaultActiveServices = useMemo(() => {
     const active = (items || []).filter(i => i.isActive !== false);
     return active.sort((a: any, b: any) => {
+      if (activeItemOrderMap.size > 0) {
+        const aCustom = activeItemOrderMap.get(a.id);
+        const bCustom = activeItemOrderMap.get(b.id);
+        if (aCustom !== undefined && bCustom !== undefined) return aCustom - bCustom;
+        if (aCustom !== undefined) return -1;
+        if (bCustom !== undefined) return 1;
+      }
       const aPri = a.isPriority ? 1 : 0;
       const bPri = b.isPriority ? 1 : 0;
       if (aPri !== bPri) return bPri - aPri;
@@ -3353,7 +3401,7 @@ export function POSScreen({
         displayPrice: effectivePrice
       };
     });
-  }, [items, isForeignerClient, activeBranchId, isMultiPricingEnabled, selectedPriceTier]);
+  }, [items, isForeignerClient, activeBranchId, isMultiPricingEnabled, selectedPriceTier, activeItemOrderMap]);
 
   const filteredItems = useMemo(() => {
     const q = (searchQuery || '').trim().toLowerCase();
@@ -3438,15 +3486,25 @@ export function POSScreen({
       }
     }
 
-    // ترتيب الخدمات بحيث تكون الخدمات ذات الأولوية (isPriority) في المقدمة دائماً
-    if (itemTypeFilter === 'service') {
+    // ترتيب الخدمات والمنتجات حسب الترتيب المخصص للفرع (إن وجد) ثم الخدمات ذات الأولوية
+    if (activeItemOrderMap.size > 0 || itemTypeFilter === 'service') {
       filtered = [...filtered].sort((a: any, b: any) => {
-        const aPri = a.isPriority ? 1 : 0;
-        const bPri = b.isPriority ? 1 : 0;
-        if (aPri !== bPri) return bPri - aPri;
-        const aOrder = a.priorityOrder ?? 0;
-        const bOrder = b.priorityOrder ?? 0;
-        return aOrder - bOrder;
+        if (activeItemOrderMap.size > 0) {
+          const aCustom = activeItemOrderMap.get(a.id);
+          const bCustom = activeItemOrderMap.get(b.id);
+          if (aCustom !== undefined && bCustom !== undefined) return aCustom - bCustom;
+          if (aCustom !== undefined) return -1;
+          if (bCustom !== undefined) return 1;
+        }
+        if (itemTypeFilter === 'service') {
+          const aPri = a.isPriority ? 1 : 0;
+          const bPri = b.isPriority ? 1 : 0;
+          if (aPri !== bPri) return bPri - aPri;
+          const aOrder = a.priorityOrder ?? 0;
+          const bOrder = b.priorityOrder ?? 0;
+          return aOrder - bOrder;
+        }
+        return 0;
       });
     }
 
@@ -3472,7 +3530,95 @@ export function POSScreen({
         displayPrice: effectivePrice
       };
     });
-  }, [selectedCategory, searchQuery, items, products, itemTypeFilter, categories, isForeignerClient, defaultActiveServices, isMultiPricingEnabled, selectedPriceTier]);
+  }, [selectedCategory, searchQuery, items, products, itemTypeFilter, categories, isForeignerClient, defaultActiveServices, isMultiPricingEnabled, selectedPriceTier, activeItemOrderMap]);
+
+  // دوال التحكم في وضع تعديل الترتيب (مستقل لكل فرع)
+  const handleEnterSortMode = () => {
+    if (!canReorderPosItems) return;
+    const orderedIds: string[] = [];
+    const seen = new Set<string>();
+    const addId = (id?: string) => {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        orderedIds.push(id);
+      }
+    };
+    savedBranchItemOrder.forEach(addId);
+    defaultActiveServices.forEach(s => addId(s.id));
+    (products || [])
+      .filter(p => (p as any).productType !== 'raw_material')
+      .forEach(p => addId(p.id));
+    setDraftSortOrder(orderedIds);
+    setIsSortMode(true);
+  };
+
+  const moveSortItemToTarget = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setDraftSortOrder(prev => {
+      const next = [...prev];
+      if (!next.includes(sourceId)) next.push(sourceId);
+      if (!next.includes(targetId)) next.push(targetId);
+      const fromIdx = next.indexOf(sourceId);
+      const toIdx = next.indexOf(targetId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, sourceId);
+      return next;
+    });
+  };
+
+  const moveSortItemByOffset = (itemId: string, delta: -1 | 1) => {
+    const visibleIdx = filteredItems.findIndex(x => x.id === itemId);
+    if (visibleIdx === -1) return;
+    const targetVisibleIdx = visibleIdx + delta;
+    if (targetVisibleIdx < 0 || targetVisibleIdx >= filteredItems.length) return;
+    const targetItem = filteredItems[targetVisibleIdx];
+    if (!targetItem) return;
+    moveSortItemToTarget(itemId, targetItem.id);
+  };
+
+  const handleSaveSortOrder = () => {
+    const nextMap = {
+      ...(settings.posItemOrderByBranch || {}),
+      [branchOrderKey]: draftSortOrder
+    };
+    if (onUpdateSettings) {
+      onUpdateSettings(prev => ({
+        ...prev,
+        posItemOrderByBranch: {
+          ...(prev.posItemOrderByBranch || {}),
+          [branchOrderKey]: draftSortOrder
+        }
+      }));
+    } else if (settings.salonId) {
+      DB.saveSettings(settings.salonId, { ...settings, posItemOrderByBranch: nextMap });
+    }
+    setIsSortMode(false);
+    setDraggedSortItemId(null);
+    setDragOverSortItemId(null);
+  };
+
+  const handleResetSortOrder = () => {
+    const nextMap = {
+      ...(settings.posItemOrderByBranch || {}),
+      [branchOrderKey]: []
+    };
+    if (onUpdateSettings) {
+      onUpdateSettings(prev => ({
+        ...prev,
+        posItemOrderByBranch: {
+          ...(prev.posItemOrderByBranch || {}),
+          [branchOrderKey]: []
+        }
+      }));
+    } else if (settings.salonId) {
+      DB.saveSettings(settings.salonId, { ...settings, posItemOrderByBranch: nextMap });
+    }
+    setDraftSortOrder([]);
+    setIsSortMode(false);
+    setDraggedSortItemId(null);
+    setDragOverSortItemId(null);
+  };
 
   // تصفية الخدمات والمنتجات لنافذة استعلام الأسعار (معاينة وقراءة فقط دون إضافة للفاتورة)
   const priceCheckFilteredItems = useMemo(() => {
@@ -4009,6 +4155,21 @@ export function POSScreen({
               >
                 <Package size={isMultiPricingEnabled ? 15 : 18} /> المنتجات
               </button>
+              {canReorderPosItems && (
+                <button
+                  type="button"
+                  onClick={() => isSortMode ? setIsSortMode(false) : handleEnterSortMode()}
+                  className={`px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
+                    isSortMode
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-indigo-700 hover:border-indigo-300'
+                  }`}
+                  title="تعديل ترتيب عرض الخدمات والمنتجات في هذا الفرع"
+                >
+                  <ArrowUpDown size={14} />
+                  <span>{isSortMode ? 'إغلاق الترتيب' : 'تعديل الترتيب'}</span>
+                </button>
+              )}
             </div>
 
             {/* راديو بوتون لاختيار مستوى السعر (1، 2، 3) بجانبهم */}
@@ -4107,26 +4268,145 @@ export function POSScreen({
           ))}
         </div>
 
+        {/* شريط وضع تعديل الترتيب (مستقل للفرع الحالي) */}
+        {isSortMode && (
+          <div className="mb-2.5 p-2.5 sm:px-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+              <ArrowUpDown size={15} className="text-indigo-600 shrink-0" />
+              <span>وضع تعديل الترتيب: اسحب البطاقات أو استخدم الأسهم (خاص بهذا الفرع فقط)</span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSaveSortOrder}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+              >
+                <Save size={13} />
+                <span>حفظ الترتيب</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetSortOrder}
+                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 text-amber-800 border border-amber-300 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+                title="إعادة الترتيب الافتراضي لهذا الفرع فقط"
+              >
+                <RotateCcw size={13} />
+                <span>الترتيب الافتراضي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSortMode(false);
+                  setDraggedSortItemId(null);
+                  setDragOverSortItemId(null);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+              >
+                <X size={13} />
+                <span>إلغاء</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Items Grid */}
         <div ref={itemsGridRef} className="lg:flex-1 lg:overflow-y-auto pr-2 custom-scrollbar">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 lg:gap-4 pb-4 lg:pb-0">
-            {filteredItems.map(item => {
+            {filteredItems.map((item, visibleIdx) => {
               const isPriority = !item._isProduct && Boolean(item.isPriority);
               const customColor = item.cardColor || '#10b981';
               const isLight = isLightColor(customColor);
+              const isBeingDragged = isSortMode && draggedSortItemId === item.id;
+              const isDropTarget = isSortMode && dragOverSortItemId === item.id && draggedSortItemId !== item.id;
 
               return (
-                <button 
+                <div 
                   key={item.id}
-                  onClick={() => addToCart(item)}
+                  role="button"
+                  tabIndex={0}
+                  draggable={isSortMode}
+                  onDragStart={(e) => {
+                    if (!isSortMode) return;
+                    setDraggedSortItemId(item.id);
+                    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', item.id); } catch {}
+                  }}
+                  onDragOver={(e) => {
+                    if (!isSortMode) return;
+                    e.preventDefault();
+                    if (dragOverSortItemId !== item.id) setDragOverSortItemId(item.id);
+                  }}
+                  onDragLeave={() => {
+                    if (!isSortMode) return;
+                    if (dragOverSortItemId === item.id) setDragOverSortItemId(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!isSortMode) return;
+                    e.preventDefault();
+                    const sourceId = draggedSortItemId || e.dataTransfer.getData('text/plain');
+                    if (sourceId && sourceId !== item.id) {
+                      moveSortItemToTarget(sourceId, item.id);
+                    }
+                    setDraggedSortItemId(null);
+                    setDragOverSortItemId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedSortItemId(null);
+                    setDragOverSortItemId(null);
+                  }}
+                  onClick={() => {
+                    if (!isSortMode) addToCart(item);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isSortMode && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      addToCart(item);
+                    }
+                  }}
                   style={isPriority ? { backgroundColor: customColor, borderColor: customColor } : undefined}
-                  className={`relative rounded-2xl p-3.5 pt-6 flex flex-col items-center justify-center text-center gap-2 transition-all active:scale-95 group cursor-pointer overflow-hidden ${
+                  className={`relative rounded-2xl p-3.5 pt-6 flex flex-col items-center justify-center text-center gap-2 transition-all group overflow-hidden select-none ${
+                    isSortMode
+                      ? 'cursor-grab active:cursor-grabbing ring-2 ring-indigo-300 border-2 border-dashed border-indigo-400'
+                      : 'active:scale-95 cursor-pointer'
+                  } ${
+                    isBeingDragged ? 'opacity-45 scale-95' : ''
+                  } ${
+                    isDropTarget ? 'ring-4 ring-emerald-400 scale-[1.03]' : ''
+                  } ${
                     isPriority 
                       ? 'shadow-md hover:shadow-xl hover:scale-[1.02] border-2 ring-1 ring-black/10' 
                       : 'bg-white border border-slate-200/80 shadow-xs hover:shadow-md hover:border-primary/30'
                   }`}
                 >
-                  {isPriority && (
+                  {isSortMode && (
+                    <div className="absolute top-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1 z-20">
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black shadow-xs">
+                        <GripVertical size={11} />
+                        <span>{visibleIdx + 1}</span>
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={visibleIdx === 0}
+                          onClick={(e) => { e.stopPropagation(); moveSortItemByOffset(item.id, -1); }}
+                          className="w-6 h-6 rounded-md bg-white/95 hover:bg-indigo-600 hover:text-white text-indigo-700 border border-indigo-200 flex items-center justify-center shadow-xs disabled:opacity-35 cursor-pointer transition-colors"
+                          title="تقديم خطوة"
+                        >
+                          <ChevronRight size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={visibleIdx === filteredItems.length - 1}
+                          onClick={(e) => { e.stopPropagation(); moveSortItemByOffset(item.id, 1); }}
+                          className="w-6 h-6 rounded-md bg-white/95 hover:bg-indigo-600 hover:text-white text-indigo-700 border border-indigo-200 flex items-center justify-center shadow-xs disabled:opacity-35 cursor-pointer transition-colors"
+                          title="تأخير خطوة"
+                        >
+                          <ChevronLeft size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isPriority && !isSortMode && (
                     <div 
                       className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-full text-[10px] font-black flex items-center gap-1 shadow-xs border z-10"
                       style={{
@@ -4220,7 +4500,7 @@ export function POSScreen({
                       </p>
                     )}
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

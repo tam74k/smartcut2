@@ -4213,6 +4213,7 @@ export default function App() {
       case 'pos': return (
         <POSScreen 
           settings={settings} 
+          onUpdateSettings={handleSetSettings}
           branches={branches}
           activeBranchId={activeBranchId}
           isShiftOpen={shiftData.isOpen} 
