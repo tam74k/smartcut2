@@ -1,0 +1,19 @@
+[Unit]
+Description=Smart Cut V2 — Hardened Self-Hosted Supabase Backup to Google Drive
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=-/etc/supabase-backup.env
+# flock prevents overlapping executions if a previous backup is still running
+ExecStart=/usr/bin/flock -n /var/lock/supabase_backup.lock /root/supabase_backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
