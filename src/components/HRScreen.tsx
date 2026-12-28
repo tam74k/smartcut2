@@ -1045,8 +1045,9 @@ export function HRScreen({
                 }
               }
 
-              // Also check employee commissionRate if itemComm is still 0
-              if (itemComm <= 0 && emp.commissionRate && Number(emp.commissionRate) > 0) {
+              // Also check employee fixed commissionRate ONLY when employee uses fixed_rate (never override tiered_brackets / target_based / none)
+              const isFixedRateModel = !emp.commissionModel || emp.commissionModel === 'fixed_rate';
+              if (itemComm <= 0 && isFixedRateModel && emp.commissionRate && Number(emp.commissionRate) > 0) {
                 const empRate = Number(emp.commissionRate);
                 const rawBase = Number(item.commissionableAmount ?? 0);
                 const commBase = rawBase > 0 ? (rawBase * qty) : itemTotal;
@@ -1104,12 +1105,18 @@ export function HRScreen({
         const totalExecutionCommission = invoiceExecutionCommission + exemptExecutionCommission + directCommissions;
 
         // حساب عمولة الموظف الإجمالية:
-        // نسبة الموظف في التايم شيت تحسب جميع عمولاته المستحقة في أي مكان (تنفيذ خدمات ومبيعات + إحالة + عمولات مباشرة)
+        // احترام نظام العمولة المختار للموظف (شرائح تدرجية أولاً، ثم النسبة الثابتة، مع عدم تطبيق النسبة القديمة على نظام الشرائح أو بدون عمولة)
         let fixedRateCommission = 0;
-        if (emp.commissionRate && Number(emp.commissionRate) > 0 && workRevenue > 0) {
-          fixedRateCommission = workRevenue * (Number(emp.commissionRate) / 100);
-        } else if (emp.commissionModel === 'tiered_brackets' && emp.commissionTiers && emp.commissionTiers.length > 0) {
-          fixedRateCommission = calculateEmployeeCommission(emp, workRevenue);
+        if (workRevenue > 0) {
+          if (emp.commissionModel === 'none') {
+            fixedRateCommission = 0;
+          } else if (emp.commissionModel === 'tiered_brackets' && emp.commissionTiers && emp.commissionTiers.length > 0) {
+            fixedRateCommission = calculateEmployeeCommission(emp, workRevenue);
+          } else if (emp.commissionModel === 'target_based' || (emp as any).commissionModel === 'target') {
+            fixedRateCommission = 0;
+          } else if (emp.commissionRate && Number(emp.commissionRate) > 0) {
+            fixedRateCommission = workRevenue * (Number(emp.commissionRate) / 100);
+          }
         }
 
         let totalDailyCommission = Math.max(
@@ -1570,7 +1577,7 @@ export function HRScreen({
           daysInMonth: rowMonthDays
         });
 
-        const effectiveDailyTargetCommission = empTargetType === 'daily' ? dailyTargetCalc.commissionAmount : 0;
+        const effectiveDailyTargetCommission = (empTargetType === 'daily' && emp.commissionModel !== 'tiered_brackets') ? dailyTargetCalc.commissionAmount : 0;
 
         let netDaily = isTerminated ? 0 : (
           earnedDaily + 
@@ -3647,7 +3654,8 @@ export function HRScreen({
             }
           }
 
-          if (execComm <= 0 && targetEmp.commissionRate && Number(targetEmp.commissionRate) > 0) {
+          const isTargetEmpFixedRate = !targetEmp.commissionModel || targetEmp.commissionModel === 'fixed_rate';
+          if (execComm <= 0 && isTargetEmpFixedRate && targetEmp.commissionRate && Number(targetEmp.commissionRate) > 0) {
             const empRate = Number(targetEmp.commissionRate);
             const rawBase = Number(item.commissionableAmount ?? 0);
             const commBase = rawBase > 0 ? (rawBase * qty) : itemTotal;
