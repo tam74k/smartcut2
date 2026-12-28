@@ -12,6 +12,7 @@ import {
 import { calculateEmployeeCommission, getCommissionModelLabel } from '../utils/commissionHelper';
 import { calculateEmployeeTargetCommission } from '../utils/targetCalculationHelper';
 import { getActiveShiftDate, getEffectiveDateOnly } from '../utils/shiftDate';
+import { parseDbDateTime } from '../utils/timezone';
 
 interface EmployeeFullProfileViewProps {
   employee: Employee;
@@ -266,7 +267,7 @@ export function EmployeeFullProfileView({
     const getDelayMinutes = (punchInTs?: string): number => {
       if (!punchInTs) return 0;
       try {
-        const d = new Date(punchInTs);
+        const d = parseDbDateTime(punchInTs);
         const [schedH, schedM] = scheduledCheckIn.split(':').map(Number);
         const actualH = d.getHours();
         const actualM = d.getMinutes();
@@ -283,7 +284,7 @@ export function EmployeeFullProfileView({
     const getOvertimeMinutes = (punchOutTs?: string): number => {
       if (!punchOutTs) return 0;
       try {
-        const d = new Date(punchOutTs);
+        const d = parseDbDateTime(punchOutTs);
         const [schedH, schedM] = scheduledCheckOut.split(':').map(Number);
         const actualH = d.getHours();
         const actualM = d.getMinutes();
@@ -364,8 +365,8 @@ export function EmployeeFullProfileView({
         dayNumber: curr.getUTCDate(),
         dayName: arDay,
         status,
-        checkInTime: dayData?.checkIn ? new Date(dayData.checkIn).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : undefined,
-        checkOutTime: dayData?.checkOut ? new Date(dayData.checkOut).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : undefined,
+        checkInTime: dayData?.checkIn ? parseDbDateTime(dayData.checkIn).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : undefined,
+        checkOutTime: dayData?.checkOut ? parseDbDateTime(dayData.checkOut).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : undefined,
         delayMinutes: delayMin,
         overtimeMinutes: otMin
       });

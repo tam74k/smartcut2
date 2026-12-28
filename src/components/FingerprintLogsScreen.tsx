@@ -3,6 +3,7 @@ import { AppSettings, FingerprintLog, Employee } from '../types';
 import { Fingerprint, Clock, RefreshCw, CheckCircle2, User, Search, Filter, FileSpreadsheet } from 'lucide-react';
 import { DB } from '../services/db';
 import { FingerprintImportModal } from './FingerprintImportModal';
+import { formatInvoiceDateTimeDisplay } from '../utils/timezone';
 
 interface FingerprintLogsScreenProps {
   settings: AppSettings;
@@ -202,7 +203,7 @@ export function FingerprintLogsScreen({
                 {filteredLogs.map(log => (
                   <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="p-3.5 text-slate-500 font-mono text-[11px]">
-                      {new Date(log.timestamp).toLocaleString('ar-EG')}
+                      {formatInvoiceDateTimeDisplay(log.timestamp, 'ar-EG')}
                     </td>
                     <td className="p-3.5 font-bold text-slate-800 flex items-center gap-2">
                       <div className="w-7 h-7 rounded-full bg-blue-50 text-blue-700 flex items-center justify-center font-bold text-xs">

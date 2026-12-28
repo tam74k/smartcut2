@@ -7,6 +7,7 @@ import {
 import { Employee, FingerprintLog, AppSettings, EmployeeLeaveRecord, EmployeePermissionRecord } from '../types';
 import { DB, getFingerprintProcessedDate } from '../services/db';
 import { AuthService } from '../services/auth';
+import { getSalonNow, getSalonTimezone, getTodayLocalDateStr, getCurrentLocalTimeStr } from '../utils/timezone';
 
 interface POSAttendanceModalProps {
   isOpen: boolean;
@@ -63,7 +64,7 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
   settings,
   currentUser,
 }) => {
-  const [targetDate, setTargetDate] = useState<string>(() => shiftDate || new Date().toISOString().split('T')[0]);
+  const [targetDate, setTargetDate] = useState<string>(() => shiftDate || getTodayLocalDateStr());
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingEmpId, setLoadingEmpId] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -176,15 +177,24 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
     };
   }, [activeEmployees, employeeLogsMap, targetDate]);
 
+  // الحصول على الوقت المحلي الفعلي بتوقيت الصالون دون أي إزاحة UTC (+2)
+  const getExactSalonTimeWithSeconds = (): string => {
+    try {
+      const tz = getSalonTimezone(settings);
+      const salonNow = getSalonNow(tz);
+      if (salonNow?.timeWithSeconds && /^\d{2}:\d{2}:\d{2}$/.test(salonNow.timeWithSeconds)) {
+        return salonNow.timeWithSeconds;
+      }
+    } catch {}
+    return getCurrentLocalTimeStr();
+  };
+
   // 1. تسجيل حضور (Check-in)
   const handleCheckIn = async (emp: Employee) => {
     try {
       setLoadingEmpId(emp.id);
-      const now = new Date();
-      const currentH = String(now.getHours()).padStart(2, '0');
-      const currentM = String(now.getMinutes()).padStart(2, '0');
-      const currentS = String(now.getSeconds()).padStart(2, '0');
-      const timestamp = `${targetDate}T${currentH}:${currentM}:${currentS}`;
+      const timePart = getExactSalonTimeWithSeconds();
+      const timestamp = `${targetDate}T${timePart}`;
 
       const logsData = employeeLogsMap.get(emp.id);
       const existingInLog = logsData?.checkInLog;
@@ -228,11 +238,8 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
   const handleCheckOut = async (emp: Employee) => {
     try {
       setLoadingEmpId(emp.id);
-      const now = new Date();
-      const currentH = String(now.getHours()).padStart(2, '0');
-      const currentM = String(now.getMinutes()).padStart(2, '0');
-      const currentS = String(now.getSeconds()).padStart(2, '0');
-      const timestamp = `${targetDate}T${currentH}:${currentM}:${currentS}`;
+      const timePart = getExactSalonTimeWithSeconds();
+      const timestamp = `${targetDate}T${timePart}`;
 
       const logsData = employeeLogsMap.get(emp.id);
       const existingOutLog = logsData?.checkOutLog;
@@ -276,8 +283,7 @@ export const POSAttendanceModal: React.FC<POSAttendanceModalProps> = ({
   const handleStartEditTime = (emp: Employee, type: 'check_in' | 'check_out', existingLog?: FingerprintLog) => {
     if (!canEditAttendanceTime) return;
     const existingHHMM = extractTime24h(existingLog?.timestamp);
-    const now = new Date();
-    const fallbackNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const fallbackNow = getExactSalonTimeWithSeconds().substring(0, 5);
     const defaultTime = existingHHMM || (type === 'check_in' ? (emp.checkInTime || fallbackNow) : (emp.checkOutTime || fallbackNow));
     setEditingCell({ empId: emp.id, type });
     setEditingTimeValue(defaultTime.substring(0, 5));

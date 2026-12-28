@@ -7106,7 +7106,7 @@ export function POSScreen({
         setEmployees={setEmployees}
         fingerprintLogs={fingerprintLogs}
         setFingerprintLogs={setFingerprintLogs}
-        shiftDate={effectiveIsShiftOpen ? effectiveShiftDate : (shiftDate || new Date().toISOString().split('T')[0])}
+        shiftDate={effectiveIsShiftOpen ? effectiveShiftDate : (shiftDate || getTodayLocalDateStr())}
         settings={settings}
         currentUser={currentUser}
       />

@@ -377,6 +377,17 @@ export const DB = {
       return resultData.map(row => {
         const camel = toCamel(row);
 
+        // Normalize fingerprint_logs timestamps to strict local wall-clock strings (strip Postgres +00:00 / Z so +2h shift never occurs)
+        if (table === 'fingerprint_logs' && camel) {
+          const rawTs = camel.timestamp || camel.logTime || camel.log_time || camel.createdAt || camel.created_at;
+          if (rawTs) {
+            const cleanTs = ensureLocalDateTimeStr(rawTs);
+            camel.timestamp = cleanTs;
+            camel.logTime = cleanTs;
+            camel.log_time = cleanTs;
+          }
+        }
+
         // Normalize transactions: recover invoiceId and bookingId if column was null
         if (table === 'transactions' && camel) {
           if (!camel.invoiceId && !camel.invoice_id) {
@@ -4784,13 +4795,14 @@ export const DB = {
   async fetchFingerprintLogs(salonId?: string) {
     const list = await DB.fetchAll<any>('fingerprint_logs', undefined, salonId);
     return (list || []).map(fl => {
-      const ts = fl.timestamp || fl.logTime || fl.log_time || fl.createdAt || fl.created_at;
+      const rawTs = fl.timestamp || fl.logTime || fl.log_time || fl.createdAt || fl.created_at;
+      const ts = rawTs ? ensureLocalDateTimeStr(rawTs) : '';
       const type = fl.type || 'check_in';
       const processedDate = fl.processedDate || fl.processed_date || calculateFingerprintProcessedDate(ts, type);
       return {
         ...fl,
         timestamp: ts,
-        logTime: fl.logTime || fl.log_time || ts,
+        logTime: ts,
         type: type,
         status: fl.status || (fl.source === 'manual' ? 'manual' : 'synced'),
         fingerprintCode: fl.fingerprintCode || fl.fingerprint_code || '',
@@ -4805,7 +4817,7 @@ export const DB = {
     const client = sb(); if (!client || !fl) return null;
     const validSalonId = toSalonUUID(fl.salonId || getSalonId());
     const validBranchId = toBranchUUID(fl.branchId);
-    const validTimestamp = fl.timestamp || fl.logTime || fl.log_time || new Date().toISOString();
+    const validTimestamp = ensureLocalDateTimeStr(fl.timestamp || fl.logTime || fl.log_time || getNowLocalDateTimeStr());
     const type = fl.type || 'check_in';
     const computedProcessedDate = fl.processedDate || fl.processed_date || calculateFingerprintProcessedDate(validTimestamp, type);
     const fpCode = fl.fingerprintCode || fl.fingerprint_code || (fl.employeeId ? `FP-${fl.employeeId.slice(0, 4)}` : '101');
@@ -4913,7 +4925,7 @@ export const DB = {
 
     const mapLogToRow = (fl: any) => {
       const validBranchId = toBranchUUID(fl.branchId);
-      const validTimestamp = fl.timestamp || fl.logTime || fl.log_time || new Date().toISOString();
+      const validTimestamp = ensureLocalDateTimeStr(fl.timestamp || fl.logTime || fl.log_time || getNowLocalDateTimeStr());
       const type = fl.type || 'check_in';
       const computedProcessedDate = fl.processedDate || fl.processed_date || calculateFingerprintProcessedDate(validTimestamp, type);
       const fpCode = fl.fingerprintCode || fl.fingerprint_code || (fl.employeeId ? `FP-${fl.employeeId.slice(0, 4)}` : '101');
