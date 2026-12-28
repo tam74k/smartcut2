@@ -397,6 +397,21 @@ export function HRScreen({
   });
 
   const [showNewAdvanceModal, setShowNewAdvanceModal] = useState(false);
+
+  // سجل الخصومات والجزاءات الإدارية (عرض + تعديل + حذف)
+  const [showPenaltiesListModal, setShowPenaltiesListModal] = useState(false);
+  const [penaltiesFilterEmpId, setPenaltiesFilterEmpId] = useState<string>('all');
+  const [penaltiesSearch, setPenaltiesSearch] = useState<string>('');
+  const [editingPenalty, setEditingPenalty] = useState<{
+    empId: string;
+    recordId: string;
+    type: 'penalty_cash' | 'penalty_days';
+    amount: string;
+    days: string;
+    date: string;
+    note: string;
+  } | null>(null);
+  const [isSavingPenaltyEdit, setIsSavingPenaltyEdit] = useState(false);
   const [newAdvanceForm, setNewAdvanceForm] = useState<{
     empId: string;
     amount: number | '';
@@ -443,6 +458,78 @@ export function HRScreen({
     } 
   }>({});
   
+  // حذف سجل خصم / جزاء إداري من سجل الموظف وحفظه في قاعدة البيانات
+  const handleDeletePenaltyRecord = async (emp: Employee, recordId: string) => {
+    if (!canManagePenalties) {
+      alert('عذراً، لا تملك صلاحية تعديل أو حذف الخصومات والجزاءات (hr_manage_penalties)');
+      return;
+    }
+    if (!window.confirm(`هل أنت متأكد من حذف هذا الخصم / الجزاء المسجل على الموظف "${emp.name}"؟`)) return;
+    const updatedEmp: Employee = {
+      ...emp,
+      financialRecords: (emp.financialRecords || []).filter(r => r.id !== recordId)
+    };
+    setEmployees(prev => prev.map(e => e.id === emp.id ? updatedEmp : e));
+    try {
+      await DB.saveEmployee(updatedEmp, settings.salonId);
+    } catch (err) {
+      console.error('Error saving employee after deleting penalty:', err);
+    }
+    if (editingPenalty?.recordId === recordId) {
+      setEditingPenalty(null);
+    }
+  };
+
+  // حفظ تعديل سجل خصم / جزاء إداري
+  const handleSaveEditedPenalty = async () => {
+    if (!editingPenalty) return;
+    if (!canManagePenalties) {
+      alert('عذراً، لا تملك صلاحية تعديل الخصومات والجزاءات (hr_manage_penalties)');
+      return;
+    }
+    const targetEmp = employees.find(e => e.id === editingPenalty.empId);
+    if (!targetEmp) return;
+
+    const numAmount = Number(editingPenalty.amount);
+    const numDays = Number(editingPenalty.days);
+    if (editingPenalty.type === 'penalty_cash' && (!Number.isFinite(numAmount) || numAmount <= 0)) {
+      alert('يرجى إدخال مبلغ خصم صحيح أكبر من صفر');
+      return;
+    }
+    if (editingPenalty.type === 'penalty_days' && (!Number.isFinite(numDays) || numDays <= 0)) {
+      alert('يرجى إدخال عدد أيام خصم صحيح أكبر من صفر');
+      return;
+    }
+    if (!editingPenalty.date) {
+      alert('يرجى تحديد تاريخ الخصم');
+      return;
+    }
+
+    setIsSavingPenaltyEdit(true);
+    try {
+      const updatedRecords = (targetEmp.financialRecords || []).map(r => {
+        if (r.id !== editingPenalty.recordId) return r;
+        return {
+          ...r,
+          type: editingPenalty.type,
+          amount: editingPenalty.type === 'penalty_cash' ? numAmount : undefined,
+          days: editingPenalty.type === 'penalty_days' ? numDays : undefined,
+          date: editingPenalty.date,
+          note: editingPenalty.note.trim() || 'خصم وجزاء إداري'
+        };
+      });
+      const updatedEmp: Employee = { ...targetEmp, financialRecords: updatedRecords };
+      setEmployees(prev => prev.map(e => e.id === targetEmp.id ? updatedEmp : e));
+      await DB.saveEmployee(updatedEmp, settings.salonId);
+      setEditingPenalty(null);
+    } catch (err) {
+      console.error('Error updating penalty record:', err);
+      alert('تعذر حفظ تعديل الخصم، يرجى المحاولة مرة أخرى');
+    } finally {
+      setIsSavingPenaltyEdit(false);
+    }
+  };
+
   // Print Modal State
   const [showSlipModal, setShowSlipModal] = useState(false);
   const [activeSlipSummary, setActiveSlipSummary] = useState<SalarySlipSummary | null>(null);
@@ -4034,7 +4121,7 @@ export function HRScreen({
               <div className="absolute left-0 mt-2 w-72 sm:w-80 bg-white border border-slate-200 rounded-2xl shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 max-h-[75vh] overflow-y-auto">
                 <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 rounded-t-xl flex items-center justify-between">
                   <span className="text-xs font-black text-slate-800">إجراءات وسجلات الدوام والرواتب</span>
-                  <span className="text-[10px] text-slate-400 font-bold">12 عملية متاحة</span>
+                  <span className="text-[10px] text-slate-400 font-bold">13 عملية متاحة</span>
                 </div>
 
                 {/* Section 1: مسير الرواتب والماليات */}
@@ -4105,6 +4192,25 @@ export function HRScreen({
                       </div>
                     </button>
                   )}
+
+                  {/* 2.1 سجل الخصومات والجزاءات الإدارية */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowActionsDropdown(false);
+                      setEditingPenalty(null);
+                      setShowPenaltiesListModal(true);
+                    }}
+                    className="w-full text-right px-2.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 hover:bg-slate-50 text-slate-800 cursor-pointer transition-colors"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0 border border-rose-100">
+                      <ShieldAlert size={15} />
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="font-bold text-slate-900">سجل الخصومات والجزاءات</span>
+                      <span className="text-[10px] text-slate-400 font-normal">عرض وتعديل وحذف الخصومات الإدارية للموظفين</span>
+                    </div>
+                  </button>
 
                   {/* 3. صرف عمولة */}
                   <button
@@ -7696,6 +7802,273 @@ export function HRScreen({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Penalties & Administrative Deductions Log Modal (سجل الخصومات والجزاءات الإدارية) */}
+      {showPenaltiesListModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-200" dir="rtl">
+          <div className="bg-white rounded-3xl p-6 max-w-4xl w-full shadow-2xl border border-slate-100 max-h-[90vh] flex flex-col">
+            {/* Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center font-bold">
+                  <ShieldAlert size={22} />
+                </div>
+                <div>
+                  <h3 className="font-black text-slate-800 text-base">سجل الخصومات والجزاءات الإدارية</h3>
+                  <p className="text-xs text-slate-500">عرض وتصفية وتعديل وحذف الخصومات والجزاءات المسجلة على الموظفين</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowPenaltiesListModal(false); setEditingPenalty(null); }}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Filters Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <div className="relative">
+                <Search size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={penaltiesSearch}
+                  onChange={e => setPenaltiesSearch(e.target.value)}
+                  placeholder="بحث باسم الموظف أو سبب الخصم..."
+                  className="w-full pr-9 pl-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                />
+              </div>
+              <select
+                value={penaltiesFilterEmpId}
+                onChange={e => setPenaltiesFilterEmpId(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400 cursor-pointer"
+              >
+                <option value="all">جميع الموظفين</option>
+                {employees.map(emp => (
+                  <option key={emp.id} value={emp.id}>{emp.name}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Edit Form (inline when editing a record) */}
+            {editingPenalty && (
+              <div className="mb-4 p-4 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                    <Edit size={14} />
+                    <span>تعديل الخصم / الجزاء الإداري</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPenalty(null)}
+                    className="text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">نوع الخصم</label>
+                    <select
+                      value={editingPenalty.type}
+                      onChange={e => setEditingPenalty(prev => prev ? { ...prev, type: e.target.value as 'penalty_cash' | 'penalty_days' } : null)}
+                      className="w-full px-2.5 py-2 text-xs font-bold bg-white border border-amber-300 rounded-xl"
+                    >
+                      <option value="penalty_cash">خصم نقدي ({settings.currency})</option>
+                      <option value="penalty_days">خصم أيام</option>
+                    </select>
+                  </div>
+                  {editingPenalty.type === 'penalty_cash' ? (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">المبلغ ({settings.currency})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={editingPenalty.amount}
+                        onChange={e => setEditingPenalty(prev => prev ? { ...prev, amount: e.target.value } : null)}
+                        className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-white border border-amber-300 rounded-xl"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">عدد الأيام</label>
+                      <input
+                        type="number"
+                        min="0.25"
+                        step="0.25"
+                        value={editingPenalty.days}
+                        onChange={e => setEditingPenalty(prev => prev ? { ...prev, days: e.target.value } : null)}
+                        className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-white border border-amber-300 rounded-xl"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">التاريخ</label>
+                    <input
+                      type="date"
+                      value={editingPenalty.date}
+                      onChange={e => setEditingPenalty(prev => prev ? { ...prev, date: e.target.value } : null)}
+                      className="w-full px-2.5 py-2 text-xs font-mono font-bold bg-white border border-amber-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">السبب / البيان</label>
+                    <input
+                      type="text"
+                      value={editingPenalty.note}
+                      onChange={e => setEditingPenalty(prev => prev ? { ...prev, note: e.target.value } : null)}
+                      placeholder="سبب الخصم..."
+                      className="w-full px-2.5 py-2 text-xs font-semibold bg-white border border-amber-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPenalty(null)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingPenaltyEdit}
+                    onClick={handleSaveEditedPenalty}
+                    className="px-4 py-1.5 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <Save size={13} />
+                    <span>{isSavingPenaltyEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* List */}
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {(() => {
+                const q = penaltiesSearch.trim().toLowerCase();
+                const allPenalties: { emp: Employee; rec: EmployeeFinancialRecord; cashValue: number }[] = [];
+                employees.forEach(emp => {
+                  if (penaltiesFilterEmpId !== 'all' && emp.id !== penaltiesFilterEmpId) return;
+                  const isDaily = emp.salaryType === 'daily';
+                  const dailyRate = isDaily ? (Number(emp.baseSalary) || 0) : ((Number(emp.baseSalary) || 0) / 30);
+                  (emp.financialRecords || []).forEach(rec => {
+                    if (rec.type !== 'penalty_cash' && rec.type !== 'penalty_days') return;
+                    if (q) {
+                      const matchesEmp = (emp.name || '').toLowerCase().includes(q);
+                      const matchesNote = (rec.note || '').toLowerCase().includes(q);
+                      const matchesDate = (rec.date || '').includes(q);
+                      if (!matchesEmp && !matchesNote && !matchesDate) return;
+                    }
+                    const cashValue = rec.type === 'penalty_cash'
+                      ? (Number(rec.amount) || 0)
+                      : Math.round((Number(rec.days) || 0) * dailyRate * 100) / 100;
+                    allPenalties.push({ emp, rec, cashValue });
+                  });
+                });
+
+                allPenalties.sort((a, b) => (b.rec.date || '').localeCompare(a.rec.date || ''));
+
+                if (allPenalties.length === 0) {
+                  return (
+                    <div className="text-center py-12 text-slate-400">
+                      <ShieldAlert size={44} className="mx-auto mb-2 opacity-30" />
+                      <p className="font-bold text-sm">لا توجد خصومات أو جزاءات إدارية مسجلة</p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                    <table className="w-full text-right text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                        <tr>
+                          <th className="p-3">الموظف</th>
+                          <th className="p-3">التاريخ</th>
+                          <th className="p-3">النوع</th>
+                          <th className="p-3">القيمة</th>
+                          <th className="p-3">السبب والبيان</th>
+                          {canManagePenalties && <th className="p-3 text-center">إجراءات</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {allPenalties.map(({ emp, rec, cashValue }) => (
+                          <tr key={`${emp.id}-${rec.id}`} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="p-3 font-black text-slate-800">{emp.name}</td>
+                            <td className="p-3 font-mono font-bold text-slate-600" dir="ltr">
+                              {(rec.date || '').split('T')[0]}
+                            </td>
+                            <td className="p-3">
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                rec.type === 'penalty_cash'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {rec.type === 'penalty_cash' ? 'خصم نقدي' : `خصم أيام (${rec.days || 1} يوم)`}
+                              </span>
+                            </td>
+                            <td className="p-3 font-mono font-black text-rose-700">
+                              -{cashValue.toFixed(2)} {settings.currency}
+                            </td>
+                            <td className="p-3 text-slate-700 font-semibold max-w-[240px]">
+                              {rec.note || 'خصم وجزاء إداري'}
+                            </td>
+                            {canManagePenalties && (
+                              <td className="p-3">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPenalty({
+                                      empId: emp.id,
+                                      recordId: rec.id,
+                                      type: rec.type === 'penalty_days' ? 'penalty_days' : 'penalty_cash',
+                                      amount: String(rec.amount ?? ''),
+                                      days: String(rec.days ?? '1'),
+                                      date: (rec.date || getTodayLocalDateStr()).split('T')[0],
+                                      note: rec.note || ''
+                                    })}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                                    title="تعديل الخصم"
+                                  >
+                                    <Edit size={12} />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeletePenaltyRecord(emp, rec.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                                    title="حذف الخصم"
+                                  >
+                                    <Trash2 size={12} />
+                                    <span>حذف</span>
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Footer */}
+            <div className="pt-4 border-t border-slate-100 flex justify-end mt-3">
+              <button
+                type="button"
+                onClick={() => { setShowPenaltiesListModal(false); setEditingPenalty(null); }}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
           </div>
         </div>
       )}
