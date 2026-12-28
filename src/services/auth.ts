@@ -803,6 +803,9 @@ export class AuthService {
     localStorage.removeItem(STORAGE_KEYS.SESSION);
     localStorage.removeItem('smartcut_current_user');
     localStorage.removeItem('smartcut_active_salon_id');
+    localStorage.removeItem('smartcut_app_settings');
+    localStorage.removeItem('smartcut_work_shifts_state');
+    localStorage.removeItem('smartcut_invoices_cache');
     localStorage.removeItem('smartcut_remember_me');
     try {
       sessionStorage.removeItem('smartcut_tab_session_active');

@@ -273,46 +273,44 @@ export default function App() {
     try {
       const activeUser = AuthService.getCurrentUser();
       const activeUserSalonId = activeUser?.salonId || (activeUser as any)?.salon_id;
-      const savedActiveId = localStorage.getItem('smartcut_active_salon_id');
+      const savedActiveId = activeUser?.role === 'programmer' ? localStorage.getItem('smartcut_active_salon_id') : null;
       const targetSalonId = activeUserSalonId || savedActiveId;
 
-      const saved = localStorage.getItem('smartcut_app_settings');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        // Ensure saved settings belong to the active user's salon
-        if (!targetSalonId || parsed.salonId === targetSalonId) {
-          if (parsed.treasuries && Array.isArray(parsed.treasuries)) {
-            const hasMain = parsed.treasuries.some((t: any) => t.isMain || t.id === 'main' || (t.name && t.name.includes('الرئيسية')));
-            if (!hasMain) {
-              parsed.treasuries = [{ id: 'main', name: 'الخزينة الرئيسية', isMain: true }, ...parsed.treasuries];
+      if (activeUser && targetSalonId) {
+        const saved = localStorage.getItem('smartcut_app_settings');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          // Ensure saved settings belong strictly to the active user's salon
+          if (parsed.salonId === targetSalonId) {
+            if (parsed.treasuries && Array.isArray(parsed.treasuries)) {
+              const hasMain = parsed.treasuries.some((t: any) => t.isMain || t.id === 'main' || (t.name && t.name.includes('الرئيسية')));
+              if (!hasMain) {
+                parsed.treasuries = [{ id: 'main', name: 'الخزينة الرئيسية', isMain: true }, ...parsed.treasuries];
+              }
+            } else {
+              parsed.treasuries = DEFAULT_INITIAL_TREASURIES;
             }
-          } else {
-            parsed.treasuries = DEFAULT_INITIAL_TREASURIES;
+            return parsed;
           }
-          return parsed;
         }
-      }
 
-      const regSalons = SubscriptionService.getSalons();
-      const targetSalon = targetSalonId 
-        ? regSalons.find(s => s.id === targetSalonId || s.code === targetSalonId)
-        : (regSalons.length > 0 ? regSalons[0] : null);
-
-      if (targetSalon) {
-        const sBranches = SubscriptionService.getBranches(targetSalon.id);
-        const firstBranch = (activeUser?.branchId && sBranches.find(b => b.id === activeUser.branchId)) || sBranches[0];
-        return {
-          salonId: targetSalon.id,
-          salonCode: targetSalon.code,
-          branchId: firstBranch?.id || '',
-          branchCode: firstBranch?.code || 'BR-01',
-          salonName: targetSalon.name,
-          salonType: targetSalon.salonType || (targetSalon as any).salon_type || 'men',
-          taxNumber: '',
-          commercialReg: '',
-          vatEnabled: false,
-          vatRate: 0,
-          currency: targetSalon.currency || 'EGP',
+        const regSalons = SubscriptionService.getSalons();
+        const targetSalon = regSalons.find(s => s.id === targetSalonId || s.code === targetSalonId) || null;
+        if (targetSalon) {
+          const sBranches = SubscriptionService.getBranches(targetSalon.id);
+          const firstBranch = (activeUser?.branchId && sBranches.find(b => b.id === activeUser.branchId)) || sBranches[0];
+          return {
+            salonId: targetSalon.id,
+            salonCode: targetSalon.code,
+            branchId: firstBranch?.id || '',
+            branchCode: firstBranch?.code || 'BR-01',
+            salonName: targetSalon.name,
+            salonType: targetSalon.salonType || (targetSalon as any).salon_type || 'men',
+            taxNumber: '',
+            commercialReg: '',
+            vatEnabled: false,
+            vatRate: 0,
+            currency: targetSalon.currency || 'EGP',
           country: targetSalon.country || 'جمهورية مصر العربية',
           waInstantName: '',
           waApiKey: '',
@@ -330,7 +328,8 @@ export default function App() {
           showDashboardAnalytics: true,
           showEmployeeAnalytics: true,
           treasuries: DEFAULT_INITIAL_TREASURIES
-        };
+          };
+        }
       }
     } catch (e) {}
     return {
@@ -702,10 +701,16 @@ export default function App() {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>(() => {
     try {
+      const activeUser = AuthService.getCurrentUser();
+      const activeUserSalonId = activeUser?.salonId || (activeUser as any)?.salon_id;
+      if (!activeUserSalonId) return [];
       const cached = localStorage.getItem('smartcut_invoices_cache');
       if (!cached) return [];
       const parsed = JSON.parse(cached);
-      return Array.isArray(parsed) ? parsed.map(dbInvoiceToApp) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map(dbInvoiceToApp)
+        .filter((inv: any) => !inv?.salonId || inv.salonId === activeUserSalonId);
     } catch {
       return [];
     }
@@ -734,11 +739,48 @@ export default function App() {
   const [fingerprintLogs, setFingerprintLogs] = useState<FingerprintLog[]>([]);
   const [salesReturns, setSalesReturns] = useState<SalesReturn[]>([]);
 
-  // Refs to prevent duplicate initialization and redundant fetches
+  // Refs to prevent duplicate initialization, redundant fetches, and cross-tenant race conditions
   const hasInitializedRef = useRef<boolean>(false);
+  const tenantEpochRef = useRef<number>(0);
   const loadedSectionsRef = useRef<Set<string>>(new Set());
   const deletedInvoiceIdsRef = useRef<Set<string>>(new Set());
   const processedCheckoutTimestampsRef = useRef<Map<string, number>>(new Map());
+
+  // تنظيف فوري وشامل لبيانات الصالون من الذاكرة لمنع أي تسرب أو اختلاط مؤقت بين الصالونات
+  const clearTenantMemoryState = useCallback(() => {
+    loadedSectionsRef.current.clear();
+    deletedInvoiceIdsRef.current.clear();
+    setCategories([{ id: 'all', name: 'الكل' }]);
+    setServices([]);
+    setEmployees([]);
+    setClients([]);
+    setProducts([]);
+    setSuppliers([]);
+    setPurchaseInvoices([]);
+    setSupplierPayments([]);
+    setInventoryCounts([]);
+    setItemMovements([]);
+    setInvoices([]);
+    setTransactions([]);
+    setBookings([]);
+    setPartners([]);
+    setPartnerTransactions([]);
+    setPromoCodes([]);
+    setPromoCodeUsages([]);
+    setTips([]);
+    setCustodies([]);
+    setFingerprintLogs([]);
+    setSalesReturns([]);
+    setBranches([]);
+    setActiveBranchId('');
+    setActiveBookingForPOS(null);
+    setActiveHeldInvoiceForPOS(null);
+    setActiveEditingInvoiceForPOS(null);
+    try {
+      localStorage.removeItem('smartcut_invoices_cache');
+      localStorage.removeItem('smartcut_work_shifts_state');
+    } catch {}
+  }, []);
 
   // Function to apply tab section data into state
   const applySectionData = useCallback((section: string, data: any) => {
@@ -834,6 +876,7 @@ export default function App() {
     } catch (e) {}
 
     const initializeApp = async () => {
+      const initEpoch = tenantEpochRef.current;
       try {
         // فحص اتصال Supabase السحابي فوراً بالتوازي عند بدء التشغيل دون انتظار تحميل الجداول
         SupabaseService.testConnection().then(res => setIsCloudConnected(res.success)).catch(() => {});
@@ -856,10 +899,15 @@ export default function App() {
             const firstAllowed = menuItems.find(item => AuthService.canAccess(item.id, user))?.id || user.screens?.[0] || 'dashboard';
             setActiveTab(firstAllowed);
           }
+        } else {
+          // عزل صارم للبيانات (Strict Multi-Tenant Isolation):
+          // لا يُسمح مطلقاً بتحميل بيانات أي صالون (مثل salons[0]) قبل تسجيل الدخول الفعلي للمستخدم!
+          setIsDbLoading(false);
+          return;
         }
 
         const userSalonId = user?.salonId || (user as any)?.salon_id;
-        const savedActiveId = localStorage.getItem('smartcut_active_salon_id');
+        const savedActiveId = user?.role === 'programmer' ? localStorage.getItem('smartcut_active_salon_id') : null;
         const knownSalonId = userSalonId || savedActiveId || '';
 
         let activeSalon: any = null;
@@ -882,6 +930,7 @@ export default function App() {
             DB.fetchBranches(knownSalonId).catch(() => []),
             DB.loadEssentialData(knownSalonId).catch(() => null)
           ]);
+          if (tenantEpochRef.current !== initEpoch) return;
 
           activeSalon = fetchedSalon || SubscriptionService.getSalons().find(s => s.id === knownSalonId) || {
             id: knownSalonId,
@@ -896,23 +945,27 @@ export default function App() {
           essentialData = fetchedEssential;
           setIsCloudConnected(true);
 
-          // تطبيق المعاملات والفواتير التي بدأت بالتوازي فور وصولها
+          // تطبيق المعاملات والفواتير التي بدأت بالتوازي فور وصولها (مع التحقق من نفس جلسة الصالون)
           preloadedTrxsPromise.then(dbTrxs => {
+            if (tenantEpochRef.current !== initEpoch) return;
             setTransactions(dbTrxs && dbTrxs.length > 0 ? dbTrxs.map(dbTransactionToApp) : []);
           });
           preloadedInvsPromise.then(dbInvs => {
+            if (tenantEpochRef.current !== initEpoch) return;
             if (dbInvs && dbInvs.length > 0) {
               setInvoices(dbInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id)));
             }
           });
           if (preloadedShiftPromise && user?.branchId) {
             preloadedShiftPromise.then(activeShift => {
+              if (tenantEpochRef.current !== initEpoch) return;
               if (activeShift) applyActiveWorkShift(activeShift, user.branchId!);
             });
           }
-        } else {
-          // للمبرمج أو عند عدم وجود صالون محفوظ مسبقاً: جلب قائمة الصالونات
+        } else if (user?.role === 'programmer') {
+          // للمبرمج فقط: جلب قائمة الصالونات
           const cloudSalons = await DB.fetchSalons();
+          if (tenantEpochRef.current !== initEpoch) return;
           if (cloudSalons && cloudSalons.length > 0) {
             setAllSalons(cloudSalons);
             SubscriptionService.saveSalons(cloudSalons);
@@ -920,13 +973,8 @@ export default function App() {
           }
 
           const salons = (cloudSalons && cloudSalons.length > 0) ? cloudSalons : SubscriptionService.getSalons();
-          if (userSalonId) {
-            activeSalon = salons.find(s => s.id === userSalonId || s.code === (user as any)?.salonCode) || null;
-          } else if (savedActiveId) {
+          if (savedActiveId) {
             activeSalon = salons.find(s => s.id === savedActiveId) || null;
-          }
-          if (!activeSalon && !user && salons.length > 0) {
-            activeSalon = salons[0];
           }
 
           if (activeSalon) {
@@ -937,6 +985,7 @@ export default function App() {
               DB.fetchBranches(sId),
               DB.loadEssentialData(sId)
             ]);
+            if (tenantEpochRef.current !== initEpoch) return;
           }
         }
 
@@ -1908,7 +1957,9 @@ export default function App() {
 
   const handleLogout = () => {
     if (confirm('هل ترغب في تسجيل الخروج من النظام؟')) {
+      tenantEpochRef.current += 1;
       AuthService.logout();
+      clearTenantMemoryState();
       setCurrentUser(null);
       setGuestView('landing');
     }
@@ -4834,163 +4885,220 @@ export default function App() {
 
   // Helper login state handler
   const handleApplyLoginSuccess = async (u: AppUser, customSettings?: AppSettings, selectedBranch?: Branch) => {
-    setCurrentUser(u);
-    const dbSalons = await DB.fetchSalons();
-    const salons = (dbSalons && dbSalons.length > 0) ? dbSalons : SubscriptionService.getSalons();
-    const salon = u.salonId 
-      ? (salons.find(s => s.id === u.salonId || s.code === (u as any).salonCode) || (u.salonId ? { id: u.salonId, name: (u as any).salonName || 'صالون', code: (u as any).salonCode || 'SC-01', phone: u.phone || '', country: 'المملكة العربية السعودية', currency: 'SAR', isActive: true } as any : null))
-      : (salons.find(s => (u.email && s.email === u.email)) || null);
+    // عزل فوري وصارم للجلسة: إبطال أي طلبات سابقة وتصفير ذاكرة أي صالون سابق قبل عرض الشاشة
+    const loginEpoch = ++tenantEpochRef.current;
+    clearTenantMemoryState();
+    setIsDbLoading(true);
 
-    if (salon) {
-      setSubscription({
-        id: salon.id,
-        salonId: salon.id,
-        salonCode: salon.code,
-        organizationName: salon.name,
-        ownerEmail: salon.email,
-        phone: salon.phone,
-        country: salon.country,
-        plan: salon.subscriptionPlan || 'pro',
-        status: salon.subscriptionStatus || 'trial',
-        isActive: salon.isActive !== false,
-        startDate: salon.subscriptionStartDate,
-        endDate: salon.subscriptionEndDate,
-        maxBranches: salon.maxBranches || 3,
-        maxUsers: salon.maxUsers || 10,
-        trialDays: salon.trialDays || 7
-      });
-      const dbBranches = await DB.fetchBranches(salon.id);
-      const salonBranches = (dbBranches && dbBranches.length > 0) ? dbBranches : (salon.id ? SubscriptionService.getBranches(salon.id) : []);
-      setBranches(salonBranches.length > 0 ? salonBranches : [
-        { id: 'b-main', salonId: salon.id, name: `الفرع الرئيسي (${salon.name})`, code: 'B01', isMain: true, phone: salon.phone, address: salon.country, isActive: true, status: 'active' }
-      ]);
-      let branchIdToUse = 'b-main';
-      const isOwnerOrAdmin = u.role === 'admin' || u.role === 'owner' || u.role === 'programmer';
-      if (u.branchId) {
-        branchIdToUse = u.branchId;
-        setActiveBranchId(u.branchId);
-      } else if (!isOwnerOrAdmin) {
-        // Enforce strict branch assignment for non-admin/owner users who lack branchId
-        const fallbackBranch = salonBranches.find(b => b.isMain)?.id || salonBranches[0]?.id || 'b-main';
-        branchIdToUse = fallbackBranch;
-        u.branchId = fallbackBranch;
-        setActiveBranchId(fallbackBranch);
-        AuthService.saveUser(u);
-        DB.saveUser(u).catch(() => {});
-      } else if (selectedBranch) {
-        branchIdToUse = selectedBranch.id;
-        setActiveBranchId(selectedBranch.id);
-      } else if (salonBranches.length > 0) {
-        branchIdToUse = salonBranches[0].id;
-        setActiveBranchId(salonBranches[0].id);
-      }
-      DB.getActiveWorkShift(salon.id, branchIdToUse).then(activeShift => {
-        applyActiveWorkShift(activeShift, branchIdToUse);
-      }).catch(() => {});
-    } else if (u.branchId) {
-      setActiveBranchId(u.branchId);
-    }
-    // تنظيف أي بيانات مؤقتة أو أكواد كيوسك لصالونات أخرى من التخزين المحلي
     try {
-      localStorage.removeItem('smartcut_registered_salon_code');
-      localStorage.removeItem('smartcut_kiosk_branch_id');
-      localStorage.removeItem('smartcut_kiosk_is_locked');
-      if (salon?.id) {
-        localStorage.setItem('smartcut_active_salon_id', salon.id);
-      }
-    } catch (e) {}
+      const targetSalonId = u.salonId || (u as any)?.salon_id || '';
+      let salon: any = null;
+      let dbSettings: any = null;
+      let dbBranches: any[] = [];
+      let essentialData: any = null;
 
-    if (customSettings) {
-      setSettings(customSettings);
-      try {
-        safeStorage.setAppSettings(customSettings);
-      } catch (e) {}
-    } else if (salon) {
-      const dbSettings = await DB.fetchSettings(salon.id);
-      setSettings(prev => {
-        const isDifferentSalon = prev.salonId && prev.salonId !== salon.id;
-        const base = isDifferentSalon ? {} : prev;
-        const resolvedHr = (dbSettings?.hrSettings && typeof dbSettings.hrSettings === 'object' && Object.keys(dbSettings.hrSettings).length > 0)
-          ? dbSettings.hrSettings
-          : (base.hrSettings || prev.hrSettings || (dbSettings as any)?.uiSettings?.hrSettings || undefined);
-        const updated: AppSettings = {
-          ...base,
-          ...(dbSettings || {}),
-          hrSettings: resolvedHr,
-          hr_settings: resolvedHr,
+      if (u.role === 'programmer') {
+        const dbSalons = await DB.fetchSalons();
+        if (tenantEpochRef.current !== loginEpoch) return;
+        if (dbSalons && dbSalons.length > 0) {
+          setAllSalons(dbSalons);
+          SubscriptionService.saveSalons(dbSalons);
+        }
+      } else if (targetSalonId) {
+        // جلب بيانات الصالون الخاص بالمستخدم فقط بالتوازي التام (بدون جلب صالونات أخرى)
+        try { localStorage.setItem('smartcut_active_salon_id', targetSalonId); } catch {}
+        const [fetchedSalon, fetchedSettings, fetchedBranches, fetchedEssential] = await Promise.all([
+          DB.fetchSalonById(targetSalonId).catch(() => null),
+          customSettings ? Promise.resolve(customSettings) : DB.fetchSettings(targetSalonId).catch(() => null),
+          DB.fetchBranches(targetSalonId).catch(() => []),
+          DB.loadEssentialData(targetSalonId).catch(() => null)
+        ]);
+        if (tenantEpochRef.current !== loginEpoch) return;
+
+        salon = fetchedSalon || {
+          id: targetSalonId,
+          name: (u as any).salonName || fetchedSettings?.salonName || 'الصالون',
+          code: (u as any).salonCode || fetchedSettings?.salonCode || 'SC-01',
+          phone: u.phone || fetchedSettings?.phone || '',
+          country: fetchedSettings?.country || 'جمهورية مصر العربية',
+          currency: fetchedSettings?.currency || 'EGP',
+          isActive: true
+        };
+        dbSettings = fetchedSettings;
+        dbBranches = fetchedBranches || [];
+        essentialData = fetchedEssential;
+      } else {
+        const dbSalons = await DB.fetchSalons();
+        if (tenantEpochRef.current !== loginEpoch) return;
+        const salons = (dbSalons && dbSalons.length > 0) ? dbSalons : SubscriptionService.getSalons();
+        salon = salons.find(s => (u.email && s.email === u.email)) || null;
+        if (salon?.id) {
+          try { localStorage.setItem('smartcut_active_salon_id', salon.id); } catch {}
+          [dbSettings, dbBranches, essentialData] = await Promise.all([
+            customSettings ? Promise.resolve(customSettings) : DB.fetchSettings(salon.id).catch(() => null),
+            DB.fetchBranches(salon.id).catch(() => []),
+            DB.loadEssentialData(salon.id).catch(() => null)
+          ]);
+          if (tenantEpochRef.current !== loginEpoch) return;
+        }
+      }
+
+      if (salon) {
+        setSubscription({
+          id: salon.id,
           salonId: salon.id,
           salonCode: salon.code,
-          salonName: (dbSettings?.salonName && dbSettings.salonName !== 'صالون سمارت كت') ? dbSettings.salonName : salon.name,
-          logoUrl: (dbSettings?.logoUrl !== undefined && dbSettings.logoUrl !== null) ? dbSettings.logoUrl : (salon.logoUrl || ''),
-          phone: salon.phone || dbSettings?.phone || '',
-          country: salon.country || dbSettings?.country || 'المملكة العربية السعودية',
-          currency: salon.currency || dbSettings?.currency || 'SAR',
-          ownerEmail: salon.email || dbSettings?.ownerEmail || '',
-          evolutionInstanceName: salon.evolutionInstanceName || dbSettings?.evolutionInstanceName || ''
-        };
-        try {
-          safeStorage.setAppSettings(updated);
-        } catch (e) {}
-        return updated;
-      });
-    }
+          organizationName: salon.name,
+          ownerEmail: salon.email,
+          phone: salon.phone,
+          country: salon.country,
+          plan: salon.subscriptionPlan || 'pro',
+          status: salon.subscriptionStatus || 'trial',
+          isActive: salon.isActive !== false,
+          startDate: salon.subscriptionStartDate,
+          endDate: salon.subscriptionEndDate,
+          maxBranches: salon.maxBranches || 3,
+          maxUsers: salon.maxUsers || 10,
+          trialDays: salon.trialDays || 7
+        });
 
-    // Load essential data (products, categories, services, employees, clients) for the logged-in salon
-    if (salon?.id) {
-      try {
-        localStorage.setItem('smartcut_active_salon_id', salon.id);
-        const essentialData = await DB.loadEssentialData(salon.id);
-        if (essentialData) {
-          const validCats = essentialData.categories || [];
-          setCategories(validCats.length ? validCats : [{ id: 'all', name: 'الكل' }]);
-          setServices(essentialData.services ? essentialData.services.map(dbServiceToApp) : []);
-          setEmployees(essentialData.employees ? essentialData.employees.map(dbEmployeeToApp) : []);
-          setClients(essentialData.clients ? essentialData.clients.map(dbClientToApp) : []);
-          setProducts(essentialData.products ? essentialData.products.map(dbProductToApp) : []);
-          if (essentialData.suppliers) setSuppliers(essentialData.suppliers);
-          if (essentialData.purchaseInvoices) setPurchaseInvoices(essentialData.purchaseInvoices);
-          if (essentialData.supplierPayments) setSupplierPayments(essentialData.supplierPayments);
+        const salonBranches = (dbBranches && dbBranches.length > 0) ? dbBranches : (salon.id ? SubscriptionService.getBranches(salon.id) : []);
+        setBranches(salonBranches.length > 0 ? salonBranches : [
+          { id: 'b-main', salonId: salon.id, name: `الفرع الرئيسي (${salon.name})`, code: 'B01', isMain: true, phone: salon.phone, address: salon.country, isActive: true, status: 'active' }
+        ]);
+
+        let branchIdToUse = 'b-main';
+        const isOwnerOrAdmin = u.role === 'admin' || u.role === 'owner' || u.role === 'programmer';
+        if (u.branchId) {
+          branchIdToUse = u.branchId;
+          setActiveBranchId(u.branchId);
+        } else if (!isOwnerOrAdmin) {
+          const fallbackBranch = salonBranches.find(b => b.isMain)?.id || salonBranches[0]?.id || 'b-main';
+          branchIdToUse = fallbackBranch;
+          u.branchId = fallbackBranch;
+          setActiveBranchId(fallbackBranch);
+          AuthService.saveUser(u);
+          DB.saveUser(u).catch(() => {});
+        } else if (selectedBranch) {
+          branchIdToUse = selectedBranch.id;
+          setActiveBranchId(selectedBranch.id);
+        } else if (salonBranches.length > 0) {
+          branchIdToUse = salonBranches[0].id;
+          setActiveBranchId(salonBranches[0].id);
         }
-        loadedSectionsRef.current.clear();
+
+        DB.getActiveWorkShift(salon.id, branchIdToUse).then(activeShift => {
+          if (tenantEpochRef.current !== loginEpoch) return;
+          applyActiveWorkShift(activeShift, branchIdToUse);
+        }).catch(() => {});
+      } else if (u.branchId) {
+        setActiveBranchId(u.branchId);
+      }
+
+      // تنظيف أي بيانات مؤقتة أو أكواد كيوسك لصالونات أخرى من التخزين المحلي
+      try {
+        localStorage.removeItem('smartcut_registered_salon_code');
+        localStorage.removeItem('smartcut_kiosk_branch_id');
+        localStorage.removeItem('smartcut_kiosk_is_locked');
+        if (salon?.id) {
+          localStorage.setItem('smartcut_active_salon_id', salon.id);
+        }
+      } catch (e) {}
+
+      if (customSettings) {
+        setSettings(customSettings);
+        try {
+          safeStorage.setAppSettings(customSettings);
+        } catch (e) {}
+      } else if (salon) {
+        setSettings(prev => {
+          const resolvedHr = (dbSettings?.hrSettings && typeof dbSettings.hrSettings === 'object' && Object.keys(dbSettings.hrSettings).length > 0)
+            ? dbSettings.hrSettings
+            : ((dbSettings as any)?.uiSettings?.hrSettings || undefined);
+          const updated: AppSettings = {
+            ...(dbSettings || {}),
+            hrSettings: resolvedHr,
+            hr_settings: resolvedHr,
+            salonId: salon.id,
+            salonCode: salon.code,
+            salonName: (dbSettings?.salonName && dbSettings.salonName !== 'صالون سمارت كت') ? dbSettings.salonName : salon.name,
+            logoUrl: (dbSettings?.logoUrl !== undefined && dbSettings.logoUrl !== null) ? dbSettings.logoUrl : (salon.logoUrl || ''),
+            phone: salon.phone || dbSettings?.phone || '',
+            country: salon.country || dbSettings?.country || 'جمهورية مصر العربية',
+            currency: salon.currency || dbSettings?.currency || 'EGP',
+            ownerEmail: salon.email || dbSettings?.ownerEmail || '',
+            evolutionInstanceName: salon.evolutionInstanceName || dbSettings?.evolutionInstanceName || '',
+            treasuries: (Array.isArray(dbSettings?.treasuries) && dbSettings.treasuries.length > 0) ? dbSettings.treasuries : DEFAULT_INITIAL_TREASURIES,
+            expenseCategories: (Array.isArray(dbSettings?.expenseCategories) && dbSettings.expenseCategories.length > 0) ? dbSettings.expenseCategories : []
+          } as AppSettings;
+          try {
+            safeStorage.setAppSettings(updated);
+          } catch (e) {}
+          return updated;
+        });
+      }
+
+      if (salon?.id && essentialData) {
+        const validCats = essentialData.categories || [];
+        setCategories(validCats.length ? validCats : [{ id: 'all', name: 'الكل' }]);
+        setServices(essentialData.services ? essentialData.services.map(dbServiceToApp) : []);
+        setEmployees(essentialData.employees ? essentialData.employees.map(dbEmployeeToApp) : []);
+        setClients(essentialData.clients ? essentialData.clients.map(dbClientToApp) : []);
+        setProducts(essentialData.products ? essentialData.products.map(dbProductToApp) : []);
+        setSuppliers(essentialData.suppliers || []);
+        setPurchaseInvoices(essentialData.purchaseInvoices || []);
+        setSupplierPayments(essentialData.supplierPayments || []);
         loadedSectionsRef.current.add('pos');
         loadedSectionsRef.current.add('services');
         loadedSectionsRef.current.add('products');
+      }
+
+      // تحميل المعاملات والفواتير في الخلفية لصالون المستخدم فقط (مع حارس الجلسة)
+      if (salon?.id) {
+        DB.fetchTransactions(salon.id).then(dbTrxs => {
+          if (tenantEpochRef.current !== loginEpoch) return;
+          setTransactions(dbTrxs && dbTrxs.length > 0 ? dbTrxs.map(dbTransactionToApp) : []);
+        }).catch(() => {});
+        DB.fetchInvoices(salon.id).then(dbInvs => {
+          if (tenantEpochRef.current !== loginEpoch) return;
+          if (dbInvs && dbInvs.length > 0) {
+            setInvoices(dbInvs.map(dbInvoiceToApp).filter((i: Invoice) => !deletedInvoiceIdsRef.current.has(i.id)));
+          }
+        }).catch(() => {});
         if (u.role === 'barber' || isBarberRoute || u.screens?.includes('barber_portal')) {
           DB.fetchBookings(salon.id).then(bList => {
-            if (bList && bList.length > 0) {
-              setBookings(bList.map(dbBookingToApp));
-            }
-          }).catch(() => {});
-          DB.fetchInvoices(salon.id).then(dbInvs => {
-            if (dbInvs && dbInvs.length > 0) {
-              setInvoices(dbInvs.map(dbInvoiceToApp));
-            }
+            if (tenantEpochRef.current !== loginEpoch) return;
+            if (bList && bList.length > 0) setBookings(bList.map(dbBookingToApp));
           }).catch(() => {});
           DB.fetchSalesReturns(salon.id).then(returns => {
-            if (returns && returns.length > 0) {
-              setSalesReturns(returns);
-            }
+            if (tenantEpochRef.current !== loginEpoch) return;
+            if (returns && returns.length > 0) setSalesReturns(returns);
           }).catch(() => {});
         }
-      } catch (e) {
-        console.warn('Error loading essential data after login:', e);
       }
-    }
 
-    if (u.role === 'programmer') {
-      setIsProgrammerPortalActive(true);
-      setActiveTab('saas_subscriptions');
-    } else if (u.role === 'owner') {
-      setActiveTab('owner_portal');
-    } else if (u.role === 'barber' || (u.screens?.includes('barber_portal') && !u.screens?.includes('*') && u.screens?.length === 1)) {
-      setActiveTab('barber_portal');
-    } else if (u.role === 'makeup_artist' || (u.screens?.includes('makeup_artist_portal') && !u.screens?.includes('*') && u.screens?.length === 1)) {
-      setActiveTab('makeup_artist_portal');
-    } else if (u.role === 'kiosk' || (u.screens?.includes('kiosk') && !u.screens?.includes('*') && u.screens?.length === 1)) {
-      setActiveTab('kiosk');
-    } else {
-      const defaultAllowed = AuthService.canAccess('pos', u) ? 'pos' : (menuItems.find(item => AuthService.canAccess(item.id, u))?.id || 'dashboard');
-      setActiveTab(defaultAllowed);
+      // اعتماد التبويب والمستخدم فقط بعد جاهزية بيانات الصالون الصحيحة
+      if (u.role === 'programmer') {
+        setIsProgrammerPortalActive(true);
+        setActiveTab('saas_subscriptions');
+      } else if (u.role === 'owner') {
+        setActiveTab('owner_portal');
+      } else if (u.role === 'barber' || (u.screens?.includes('barber_portal') && !u.screens?.includes('*') && u.screens?.length === 1)) {
+        setActiveTab('barber_portal');
+      } else if (u.role === 'makeup_artist' || (u.screens?.includes('makeup_artist_portal') && !u.screens?.includes('*') && u.screens?.length === 1)) {
+        setActiveTab('makeup_artist_portal');
+      } else if (u.role === 'kiosk' || (u.screens?.includes('kiosk') && !u.screens?.includes('*') && u.screens?.length === 1)) {
+        setActiveTab('kiosk');
+      } else {
+        const defaultAllowed = AuthService.canAccess('pos', u) ? 'pos' : (menuItems.find(item => AuthService.canAccess(item.id, u))?.id || 'dashboard');
+        setActiveTab(defaultAllowed);
+      }
+
+      setCurrentUser(u);
+    } finally {
+      if (tenantEpochRef.current === loginEpoch) {
+        setIsDbLoading(false);
+      }
     }
   };
 
