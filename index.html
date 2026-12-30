@@ -264,6 +264,29 @@
       </div>
     </noscript>
 
+    <script>
+      // Auto-recover once if a stale cached index.html references old hashed /assets/ files after a new deploy
+      (function () {
+        var KEY = 'smartcut_asset_reload_ts';
+        function triggerSafeReload() {
+          try {
+            var last = Number(sessionStorage.getItem(KEY) || 0);
+            if (Date.now() - last < 15000) return;
+            sessionStorage.setItem(KEY, String(Date.now()));
+          } catch (e) {}
+          window.location.reload();
+        }
+        window.addEventListener('error', function (ev) {
+          var t = ev && ev.target;
+          if (!t) return;
+          var src = (t.tagName === 'SCRIPT' && t.src) || (t.tagName === 'LINK' && t.href) || '';
+          if (src.indexOf('/assets/') !== -1) triggerSafeReload();
+        }, true);
+        window.addEventListener('vite:preloadError', function () {
+          triggerSafeReload();
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
