@@ -414,42 +414,9 @@ export function POSScreen({
   const [selectedPriceTier, setSelectedPriceTier] = useState<1 | 2 | 3>(1);
   const [clientSearch, setClientSearch] = useState('');
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
-  // حالات تنظيم وتكبير مساحة السلة (خصم الخدمة القابل للطي + البرومو كود + ملحوظة العميل خارج السلة)
+  // حالات تنظيم وتكبير مساحة السلة (خصم الخدمة القابل للطي + البرومو كود)
   const [expandedDiscountCartIds, setExpandedDiscountCartIds] = useState<Record<string, boolean>>({});
   const [showPromoCodeInput, setShowPromoCodeInput] = useState(false);
-  const [clientQuickNote, setClientQuickNote] = useState('');
-  const [isSavingClientNote, setIsSavingClientNote] = useState(false);
-
-  useEffect(() => {
-    if (!selectedClient) {
-      setClientQuickNote('');
-      return;
-    }
-    setClientQuickNote(selectedClient.notes || selectedClient.preferences?.generalNotes || '');
-  }, [selectedClient?.id, selectedClient?.notes, selectedClient?.preferences?.generalNotes]);
-
-  const handleSaveClientQuickNote = async () => {
-    if (!selectedClient) return;
-    setIsSavingClientNote(true);
-    try {
-      const trimmedNote = clientQuickNote.trim();
-      const updatedClient: Client = {
-        ...selectedClient,
-        notes: trimmedNote,
-        preferences: {
-          ...(selectedClient.preferences || {}),
-          generalNotes: trimmedNote
-        }
-      };
-      setSelectedClient(updatedClient);
-      setClients((clients || []).map(cl => cl.id === updatedClient.id ? updatedClient : cl));
-      await DB.saveClient(updatedClient, settings.salonId);
-    } catch (err) {
-      console.error('Error saving client quick note:', err);
-    } finally {
-      setIsSavingClientNote(false);
-    }
-  };
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const searchContainerRef = useRef<HTMLDivElement>(null);
@@ -4170,38 +4137,19 @@ export function POSScreen({
             <span>تقرير اليومية</span>
           </button>
 
-          {/* ملحوظة العميل خارج السلة في المساحة الفارغة بجانب تقرير اليومية */}
-          {selectedClient && (
-            <div className={`h-10 flex-1 min-w-[200px] max-w-md flex items-center gap-1.5 px-2.5 rounded-xl border transition-all shadow-2xs ${
-              clientQuickNote.trim()
-                ? 'bg-amber-50/90 border-amber-300 text-amber-950'
-                : 'bg-white border-slate-200 text-slate-700'
-            }`}>
-              <MessageSquare size={14} className={clientQuickNote.trim() ? 'text-amber-600 shrink-0' : 'text-slate-400 shrink-0'} />
-              <span className="text-[11px] font-black text-amber-900 shrink-0 whitespace-nowrap hidden xl:inline">
-                ملحوظة {selectedClient.name.split(' ')[0]}:
-              </span>
-              <input
-                type="text"
-                value={clientQuickNote}
-                onChange={e => setClientQuickNote(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleSaveClientQuickNote(); }}
-                placeholder={`أضف ملحوظة خاصة بالعميل ${selectedClient.name}...`}
-                className="flex-1 min-w-0 bg-transparent text-xs font-bold outline-none placeholder:text-slate-400 placeholder:font-normal"
-                title={clientQuickNote || `ملحوظة مرتبطة بالعميل ${selectedClient.name}`}
-              />
-              {clientQuickNote.trim() !== (selectedClient.notes || selectedClient.preferences?.generalNotes || '').trim() && (
-                <button
-                  type="button"
-                  disabled={isSavingClientNote}
-                  onClick={handleSaveClientQuickNote}
-                  className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black shrink-0 cursor-pointer transition-colors disabled:opacity-50"
-                  title="حفظ الملحوظة في ملف العميل"
-                >
-                  {isSavingClientNote ? '...' : 'حفظ'}
-                </button>
-              )}
-            </div>
+          {/* ملاحظات العميل العامة لطاقم العمل والاستقبال (من تفضيلات العميل) بجانب تقرير اليومية على سطرين بدون زيادة ارتفاع الشريط */}
+          {selectedClient && selectedClient.preferences?.generalNotes?.trim() && (
+            <button
+              type="button"
+              onClick={handleOpenPreferencesModal}
+              className="h-10 max-h-10 flex-1 min-w-[200px] max-w-md flex items-center gap-2 px-2.5 py-1 rounded-xl bg-amber-50/90 hover:bg-amber-100/80 border border-amber-300 text-amber-950 text-right shadow-2xs transition-colors cursor-pointer overflow-hidden"
+              title={selectedClient.preferences.generalNotes.trim()}
+            >
+              <MessageSquare size={14} className="text-amber-600 shrink-0" />
+              <p className="flex-1 min-w-0 text-[11px] leading-[14px] font-bold text-amber-950 line-clamp-2 overflow-hidden">
+                {selectedClient.preferences.generalNotes.trim()}
+              </p>
+            </button>
           )}
         </div>
 
