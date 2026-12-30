@@ -67,6 +67,7 @@ export const ACTION_CATALOG: ActionMeta[] = [
   // POS & Sales
   { id: 'pos_discount', name: 'تطبيق وتعديل نسب الخصم في الفاتورة', category: 'نقطة البيع والمبيعات', description: 'السماح بمنح خصم نقدي أو نسبي للعميل أثناء عملية الدفع' },
   { id: 'pos_custom_price', name: 'تعديل أسعار الخدمات يدوياً في الكاشير', category: 'نقطة البيع والمبيعات', description: 'تغيير السعر الافتراضي للخدمة أو المنتج أثناء إنشاء الفاتورة' },
+  { id: 'pos_edit_client_basic', name: 'تعديل اسم وهاتف العميل المحدد في الفاتورة فقط', category: 'نقطة البيع والمبيعات', description: 'السماح بتعديل اسم ورقم هاتف العميل المختار حالياً في نقطة البيع دون الاطلاع على قائمة باقي العملاء أو تعديلهم' },
   { id: 'pos_void', name: 'إلغاء الفاتورة / حذف البنود أثناء البيع', category: 'نقطة البيع والمبيعات', description: 'حذف عناصر من السلة أو إفراغ الفاتورة قبل الدفع' },
   { id: 'pos_reprint', name: 'إعادة طباعة الفواتير السابقة', category: 'نقطة البيع والمبيعات', description: 'طباعة نسخة ثانية من أي فاتورة مبيعات سابقة' },
   { id: 'sales_return', name: 'إنشاء فواتير مرتجع مبيعات', category: 'نقطة البيع والمبيعات', description: 'استرجاع مبالغ فواتير المبيعات وإلغاء تأثيرها المالي' },
@@ -166,7 +167,7 @@ export const DEFAULT_ROLE_PRESETS: Record<UserRole, { screens: string[]; actions
   },
   supervisor: {
     screens: ['dashboard', 'pos', 'queue_calling', 'bookings', 'invoices', 'deferred_invoices', 'sales_returns', 'services', 'warehouse', 'clients', 'employees', 'treasury', 'expenses', 'reports', 'daily_sheet', 'shifts'],
-    actions: ['pos_discount', 'pos_void', 'pos_reprint', 'sales_return', 'manage_invoices_edit', 'manage_invoices_delete', 'manage_queue', 'manage_shifts', 'edit_shift_cash', 'treasury_deposit', 'treasury_withdraw', 'treasury_transfer', 'treasury_view_balance', 'manage_expenses', 'manage_expense_categories', 'manage_products', 'manage_inventory', 'manage_employees', 'manage_salaries', 'manage_hr', 'manage_hr_actions', 'manage_clients', 'manage_booking_settings', 'manage_bookings_edit', 'manage_bookings_delete', 'view_reports', 'export_excel']
+    actions: ['pos_discount', 'pos_edit_client_basic', 'pos_void', 'pos_reprint', 'sales_return', 'manage_invoices_edit', 'manage_invoices_delete', 'manage_queue', 'manage_shifts', 'edit_shift_cash', 'treasury_deposit', 'treasury_withdraw', 'treasury_transfer', 'treasury_view_balance', 'manage_expenses', 'manage_expense_categories', 'manage_products', 'manage_inventory', 'manage_employees', 'manage_salaries', 'manage_hr', 'manage_hr_actions', 'manage_clients', 'manage_booking_settings', 'manage_bookings_edit', 'manage_bookings_delete', 'view_reports', 'export_excel']
   },
   warehouse_manager: {
     screens: ['dashboard', 'warehouse', 'products', 'suppliers', 'purchases', 'inventory'],

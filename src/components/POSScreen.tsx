@@ -417,6 +417,68 @@ export function POSScreen({
   // حالات تنظيم وتكبير مساحة السلة (خصم الخدمة القابل للطي + البرومو كود)
   const [expandedDiscountCartIds, setExpandedDiscountCartIds] = useState<Record<string, boolean>>({});
   const [showPromoCodeInput, setShowPromoCodeInput] = useState(false);
+
+  // صلاحية ونافذة تعديل اسم ورقم هاتف العميل المحدد في الفاتورة فقط (دون كشف باقي العملاء)
+  const canEditSelectedClientBasic = !isSubscriptionBlocked && (
+    AuthService.canDo('pos_edit_client_basic', currentUser) ||
+    AuthService.canDo('manage_clients', currentUser)
+  );
+  const [showEditClientBasicModal, setShowEditClientBasicModal] = useState(false);
+  const [editClientBasicForm, setEditClientBasicForm] = useState<{ name: string; phone: string }>({ name: '', phone: '' });
+  const [editClientBasicError, setEditClientBasicError] = useState('');
+  const [isSavingEditClientBasic, setIsSavingEditClientBasic] = useState(false);
+
+  const handleOpenEditClientBasic = () => {
+    if (!selectedClient || !canEditSelectedClientBasic) return;
+    setEditClientBasicForm({
+      name: selectedClient.name || '',
+      phone: selectedClient.phone || ''
+    });
+    setEditClientBasicError('');
+    setShowEditClientBasicModal(true);
+  };
+
+  const handleSaveEditClientBasic = async () => {
+    if (!selectedClient || !canEditSelectedClientBasic) return;
+    const cleanName = editClientBasicForm.name.trim();
+    const cleanPhone = editClientBasicForm.phone.trim();
+    if (!cleanName) {
+      setEditClientBasicError('يرجى إدخال اسم العميل');
+      return;
+    }
+    if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 7) {
+      setEditClientBasicError('يرجى إدخال رقم هاتف صحيح');
+      return;
+    }
+    const normalizedPhone = cleanPhone.replace(/\D/g, '');
+    const pool = (allSalonClients && allSalonClients.length > 0) ? allSalonClients : clients;
+    const duplicate = (pool || []).find(
+      c => c.id !== selectedClient.id && (c.phone || '').replace(/\D/g, '') === normalizedPhone
+    );
+    if (duplicate) {
+      setEditClientBasicError('رقم الهاتف مسجّل بالفعل لعميل آخر في الصالون');
+      return;
+    }
+
+    setIsSavingEditClientBasic(true);
+    setEditClientBasicError('');
+    try {
+      const updatedClient: Client = {
+        ...selectedClient,
+        name: cleanName,
+        phone: cleanPhone
+      };
+      setSelectedClient(updatedClient);
+      setClients((clients || []).map(cl => cl.id === updatedClient.id ? updatedClient : cl));
+      await DB.saveClient(updatedClient, settings.salonId);
+      setShowEditClientBasicModal(false);
+    } catch (err: any) {
+      console.error('Error saving client basic info from POS:', err);
+      setEditClientBasicError('تعذر حفظ التعديل، يرجى المحاولة مرة أخرى');
+    } finally {
+      setIsSavingEditClientBasic(false);
+    }
+  };
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const searchContainerRef = useRef<HTMLDivElement>(null);
@@ -4785,6 +4847,16 @@ export function POSScreen({
                     <span className="text-[9px] font-bold text-purple-700 bg-purple-50 border border-purple-200/80 px-1.5 py-0.5 rounded-md whitespace-nowrap" title="رصيد الكاش باك">
                       كاش باك: <strong className="font-mono">{(selectedClient.cashback !== undefined ? selectedClient.cashback : selectedClient.loyaltyPoints || 0).toFixed(1)}</strong>
                     </span>
+                    {canEditSelectedClientBasic && (
+                      <button
+                        type="button"
+                        onClick={handleOpenEditClientBasic}
+                        className="w-6 h-6 rounded-md text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                        title="تعديل اسم ورقم هاتف هذا العميل"
+                      >
+                        <Edit3 size={11} className="text-amber-600" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleOpenPreferencesModal}
@@ -7328,6 +7400,85 @@ export function POSScreen({
                 className="px-4 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
               >
                 إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة تعديل اسم وهاتف العميل المحدد في الفاتورة فقط */}
+      {showEditClientBasicModal && selectedClient && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-in fade-in duration-150" dir="rtl">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <Edit3 size={15} />
+                </div>
+                <div>
+                  <h4 className="font-black text-slate-800 text-sm">تعديل بيانات العميل</h4>
+                  <p className="text-[10px] text-slate-500">تعديل الاسم ورقم الهاتف لهذا العميل فقط</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditClientBasicModal(false)}
+                className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3">
+              {editClientBasicError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{editClientBasicError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">اسم العميل *</label>
+                <input
+                  type="text"
+                  value={editClientBasicForm.name}
+                  onChange={e => setEditClientBasicForm(prev => ({ ...prev, name: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs font-bold bg-slate-50 border border-slate-300 rounded-xl outline-none focus:border-primary focus:bg-white"
+                  placeholder="اسم العميل..."
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">رقم الهاتف *</label>
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={editClientBasicForm.phone}
+                  onChange={e => setEditClientBasicForm(prev => ({ ...prev, phone: e.target.value }))}
+                  onKeyDown={e => { if (e.key === 'Enter') handleSaveEditClientBasic(); }}
+                  className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl outline-none focus:border-primary focus:bg-white text-left"
+                  placeholder="01xxxxxxxxx"
+                />
+              </div>
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEditClientBasicModal(false)}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={isSavingEditClientBasic}
+                onClick={handleSaveEditClientBasic}
+                className="px-4 py-1.5 rounded-xl text-xs font-black bg-primary hover:bg-primary-dark text-white flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <Save size={13} />
+                <span>{isSavingEditClientBasic ? 'جاري الحفظ...' : 'حفظ التعديل'}</span>
               </button>
             </div>
           </div>

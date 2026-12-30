@@ -41,6 +41,7 @@ export type ActionPermission =
   // POS, Cashier & Sales
   | 'pos_discount' 
   | 'pos_custom_price'
+  | 'pos_edit_client_basic'
   | 'pos_void' 
   | 'pos_reprint'
   | 'sales_return' 
