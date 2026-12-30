@@ -4753,78 +4753,57 @@ export function POSScreen({
                 </button>
               </div>
             ) : (
-              <div className="flex-1 bg-white border border-slate-200 rounded-xl px-2 py-1.5 shadow-2xs space-y-1 animate-in fade-in">
-                {/* سطر 1 مضغوط: الاسم + الموبايل + المستوى + التفضيلات + إغلاق */}
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    <div className={`w-6 h-6 rounded-lg flex items-center justify-center font-black text-[11px] text-white shadow-2xs shrink-0 ${
+              <div className="flex-1 bg-white border border-slate-200 rounded-xl px-2 py-1 shadow-2xs animate-in fade-in">
+                {/* سطر واحد مضغوط: الأيقونة + الاسم المصغّر + الموبايل + المستوى + كاش باك + أيقونة التفضيلات + إغلاق */}
+                <div className="flex items-center justify-between gap-1.5 flex-nowrap">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                    <div className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] text-white shadow-2xs shrink-0 ${
                       clientTier?.id === 'royal' ? 'bg-gradient-to-br from-purple-600 to-indigo-700' :
                       clientTier?.id === 'vip' ? 'bg-gradient-to-br from-amber-500 to-amber-600 text-slate-950' :
                       clientTier?.id === 'distinguished' ? 'bg-gradient-to-br from-blue-600 to-indigo-600' : 'bg-slate-900'
                     }`}>
                       {clientTier ? clientTier.icon : selectedClient.name.charAt(0)}
                     </div>
-                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                      <p className="text-xs font-black text-slate-900 truncate max-w-[115px]">{selectedClient.name}</p>
-                      <span className="text-[10px] font-mono font-bold text-slate-500" dir="ltr">{selectedClient.phone}</span>
-                      {clientTier && (
-                        <span
-                          className={`text-[9px] font-black px-1.5 py-0.2 rounded-full border flex items-center gap-0.5 shrink-0 ${clientTier.badgeBg} ${clientTier.badgeText} ${clientTier.badgeBorder}`}
-                          title={clientTierProgression && !clientTierProgression.isMaxTier && clientTierProgression.nextTier
-                            ? `متبقي ${clientTierProgression.amountNeeded.toFixed(0)} ${settings.currency} للترقية إلى ${clientTierProgression.nextTier.name}`
-                            : clientTier.name}
-                        >
-                          <span>{clientTier.name}</span>
-                          {clientTier.discountPercentage > 0 && <span>({clientTier.discountPercentage}%)</span>}
-                        </span>
-                      )}
-                    </div>
+                    <p className="text-[11px] font-black text-slate-900 truncate max-w-[85px] shrink" title={selectedClient.name}>
+                      {selectedClient.name}
+                    </p>
+                    <span className="text-[10px] font-mono font-bold text-slate-500 shrink-0" dir="ltr">
+                      {selectedClient.phone}
+                    </span>
+                    {clientTier && (
+                      <span
+                        className={`text-[9px] font-black px-1.5 py-0.2 rounded-full border shrink-0 ${clientTier.badgeBg} ${clientTier.badgeText} ${clientTier.badgeBorder}`}
+                        title={clientTierProgression && !clientTierProgression.isMaxTier && clientTierProgression.nextTier
+                          ? `متبقي ${clientTierProgression.amountNeeded.toFixed(0)} ${settings.currency} للترقية إلى ${clientTierProgression.nextTier.name}`
+                          : clientTier.name}
+                      >
+                        {clientTier.name}{clientTier.discountPercentage > 0 ? ` (${clientTier.discountPercentage}%)` : ''}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[9px] font-bold text-purple-700 bg-purple-50 border border-purple-200/80 px-1.5 py-0.5 rounded-md whitespace-nowrap" title="رصيد الكاش باك">
+                      كاش باك: <strong className="font-mono">{(selectedClient.cashback !== undefined ? selectedClient.cashback : selectedClient.loyaltyPoints || 0).toFixed(1)}</strong>
+                    </span>
                     <button
                       type="button"
                       onClick={handleOpenPreferencesModal}
-                      className="flex items-center gap-1 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 rounded-md text-[9px] font-bold transition-all cursor-pointer"
+                      className="relative w-6 h-6 rounded-md text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 flex items-center justify-center transition-all cursor-pointer shrink-0"
                       title="عرض وتعديل تفضيلات العميل"
                     >
-                      <Sliders size={10} className="text-indigo-600 shrink-0" />
-                      <span>تفضيلات</span>
+                      <Sliders size={11} className="text-indigo-600" />
                       {selectedClient.preferences && Object.values(selectedClient.preferences).some(v => !!v) && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-1 ring-white" />
                       )}
                     </button>
-                    <button onClick={() => { setSelectedClient(null); setClientSearch(''); setDiscount({ type: 'fixed', value: 0 }); }} className="text-slate-400 hover:text-red-500 p-0.5 transition-colors cursor-pointer" title="إزالة العميل">
+                    <button
+                      onClick={() => { setSelectedClient(null); setClientSearch(''); setDiscount({ type: 'fixed', value: 0 }); }}
+                      className="text-slate-400 hover:text-red-500 p-0.5 transition-colors cursor-pointer shrink-0"
+                      title="إزالة العميل"
+                    >
                       <X size={13} />
                     </button>
                   </div>
-                </div>
-
-                {/* سطر 2 رفيع جداً: نوع العميل + رصيد الكاش باك + شارات حساسية/تفضيلات سريعة إن وجدت */}
-                <div className="flex items-center justify-between text-[9px] bg-slate-50 px-1.5 py-0.5 rounded-md border border-slate-100 font-bold gap-1.5">
-                  <div className="flex items-center gap-1 flex-wrap min-w-0">
-                    <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
-                      selectedClient.clientType === 'foreigner' 
-                        ? 'bg-amber-100/90 text-amber-900 border border-amber-300' 
-                        : 'bg-emerald-100/90 text-emerald-900 border border-emerald-300'
-                    }`}>
-                      {selectedClient.clientType === 'foreigner' ? 'أجنبي' : 'مواطن'}
-                    </span>
-                    {selectedClient.preferences?.favoriteBeverage && (
-                      <span onClick={handleOpenPreferencesModal} className="cursor-pointer bg-amber-50 text-amber-800 border border-amber-200 px-1 rounded flex items-center gap-0.5">
-                        <Coffee size={9} />
-                        <span>{selectedClient.preferences.favoriteBeverage}</span>
-                      </span>
-                    )}
-                    {selectedClient.preferences?.skinSensitivities && (
-                      <span onClick={handleOpenPreferencesModal} className="cursor-pointer bg-rose-50 text-rose-700 border border-rose-200 px-1 rounded flex items-center gap-0.5">
-                        <AlertTriangle size={9} />
-                        <span>حساسية</span>
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-purple-700 shrink-0">
-                    كاش باك: <strong className="font-mono">{(selectedClient.cashback !== undefined ? selectedClient.cashback : selectedClient.loyaltyPoints || 0).toFixed(1)} {settings.currency}</strong>
-                  </span>
                 </div>
               </div>
             )}
