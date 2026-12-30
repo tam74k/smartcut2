@@ -414,6 +414,42 @@ export function POSScreen({
   const [selectedPriceTier, setSelectedPriceTier] = useState<1 | 2 | 3>(1);
   const [clientSearch, setClientSearch] = useState('');
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  // حالات تنظيم وتكبير مساحة السلة (خصم الخدمة القابل للطي + البرومو كود + ملحوظة العميل خارج السلة)
+  const [expandedDiscountCartIds, setExpandedDiscountCartIds] = useState<Record<string, boolean>>({});
+  const [showPromoCodeInput, setShowPromoCodeInput] = useState(false);
+  const [clientQuickNote, setClientQuickNote] = useState('');
+  const [isSavingClientNote, setIsSavingClientNote] = useState(false);
+
+  useEffect(() => {
+    if (!selectedClient) {
+      setClientQuickNote('');
+      return;
+    }
+    setClientQuickNote(selectedClient.notes || selectedClient.preferences?.generalNotes || '');
+  }, [selectedClient?.id, selectedClient?.notes, selectedClient?.preferences?.generalNotes]);
+
+  const handleSaveClientQuickNote = async () => {
+    if (!selectedClient) return;
+    setIsSavingClientNote(true);
+    try {
+      const trimmedNote = clientQuickNote.trim();
+      const updatedClient: Client = {
+        ...selectedClient,
+        notes: trimmedNote,
+        preferences: {
+          ...(selectedClient.preferences || {}),
+          generalNotes: trimmedNote
+        }
+      };
+      setSelectedClient(updatedClient);
+      setClients((clients || []).map(cl => cl.id === updatedClient.id ? updatedClient : cl));
+      await DB.saveClient(updatedClient, settings.salonId);
+    } catch (err) {
+      console.error('Error saving client quick note:', err);
+    } finally {
+      setIsSavingClientNote(false);
+    }
+  };
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const searchContainerRef = useRef<HTMLDivElement>(null);
@@ -4133,6 +4169,40 @@ export function POSScreen({
             <TableProperties size={15} className="text-black shrink-0" />
             <span>تقرير اليومية</span>
           </button>
+
+          {/* ملحوظة العميل خارج السلة في المساحة الفارغة بجانب تقرير اليومية */}
+          {selectedClient && (
+            <div className={`h-10 flex-1 min-w-[200px] max-w-md flex items-center gap-1.5 px-2.5 rounded-xl border transition-all shadow-2xs ${
+              clientQuickNote.trim()
+                ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                : 'bg-white border-slate-200 text-slate-700'
+            }`}>
+              <MessageSquare size={14} className={clientQuickNote.trim() ? 'text-amber-600 shrink-0' : 'text-slate-400 shrink-0'} />
+              <span className="text-[11px] font-black text-amber-900 shrink-0 whitespace-nowrap hidden xl:inline">
+                ملحوظة {selectedClient.name.split(' ')[0]}:
+              </span>
+              <input
+                type="text"
+                value={clientQuickNote}
+                onChange={e => setClientQuickNote(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleSaveClientQuickNote(); }}
+                placeholder={`أضف ملحوظة خاصة بالعميل ${selectedClient.name}...`}
+                className="flex-1 min-w-0 bg-transparent text-xs font-bold outline-none placeholder:text-slate-400 placeholder:font-normal"
+                title={clientQuickNote || `ملحوظة مرتبطة بالعميل ${selectedClient.name}`}
+              />
+              {clientQuickNote.trim() !== (selectedClient.notes || selectedClient.preferences?.generalNotes || '').trim() && (
+                <button
+                  type="button"
+                  disabled={isSavingClientNote}
+                  onClick={handleSaveClientQuickNote}
+                  className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black shrink-0 cursor-pointer transition-colors disabled:opacity-50"
+                  title="حفظ الملحوظة في ملف العميل"
+                >
+                  {isSavingClientNote ? '...' : 'حفظ'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         
@@ -4735,92 +4805,75 @@ export function POSScreen({
                 </button>
               </div>
             ) : (
-              <div className="flex-1 bg-white border border-slate-200 rounded-2xl p-2 shadow-2xs space-y-1 animate-in fade-in">
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-2">
-                    <div className={`w-7 h-7 rounded-xl flex items-center justify-center font-black text-xs text-white shadow-xs ${
-                      clientTier?.id === 'royal' ? 'bg-gradient-to-br from-purple-600 to-indigo-700 ring-2 ring-purple-400/30' :
-                      clientTier?.id === 'vip' ? 'bg-gradient-to-br from-amber-500 to-amber-600 text-slate-950 ring-2 ring-amber-400/30' :
+              <div className="flex-1 bg-white border border-slate-200 rounded-xl px-2 py-1.5 shadow-2xs space-y-1 animate-in fade-in">
+                {/* سطر 1 مضغوط: الاسم + الموبايل + المستوى + التفضيلات + إغلاق */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <div className={`w-6 h-6 rounded-lg flex items-center justify-center font-black text-[11px] text-white shadow-2xs shrink-0 ${
+                      clientTier?.id === 'royal' ? 'bg-gradient-to-br from-purple-600 to-indigo-700' :
+                      clientTier?.id === 'vip' ? 'bg-gradient-to-br from-amber-500 to-amber-600 text-slate-950' :
                       clientTier?.id === 'distinguished' ? 'bg-gradient-to-br from-blue-600 to-indigo-600' : 'bg-slate-900'
                     }`}>
                       {clientTier ? clientTier.icon : selectedClient.name.charAt(0)}
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="text-xs font-black text-slate-900 truncate">{selectedClient.name}</p>
-                        <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-md ${
-                          selectedClient.clientType === 'foreigner' 
-                            ? 'bg-amber-100/90 text-amber-900 border border-amber-300' 
-                            : 'bg-emerald-100/90 text-emerald-900 border border-emerald-300'
-                        }`}>
-                          {selectedClient.clientType === 'foreigner' ? 'أجنبي' : 'مواطن'}
-                        </span>
-                        {clientTier && (
-                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full border shadow-2xs flex items-center gap-0.5 ${clientTier.badgeBg} ${clientTier.badgeText} ${clientTier.badgeBorder}`}>
-                            <span>{clientTier.icon}</span>
-                            <span>{clientTier.name}</span>
-                            {clientTier.discountPercentage > 0 && <span>({clientTier.discountPercentage}%)</span>}
-                          </span>
-                        )}
-                        {clientTierProgression && !clientTierProgression.isMaxTier && clientTierProgression.nextTier && (
-                          <span className="text-[8px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.2 rounded-md truncate max-w-[180px]" title={`متبقي ${clientTierProgression.amountNeeded.toFixed(0)} ${settings.currency} للترقية إلى ${clientTierProgression.nextTier.name}`}>
-                            متبقي {clientTierProgression.amountNeeded.toFixed(0)} {settings.currency} إلى {clientTierProgression.nextTier.name}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[10px] font-mono font-bold text-slate-500" dir="ltr">{selectedClient.phone}</p>
-
-                      {/* Quick preferences preview chips if any */}
-                      {selectedClient.preferences && (selectedClient.preferences.favoriteBeverage || selectedClient.preferences.shavingMethod || selectedClient.preferences.skinSensitivities) && (
-                        <div 
-                          onClick={handleOpenPreferencesModal}
-                          className="flex flex-wrap gap-1 mt-1 cursor-pointer hover:opacity-80 transition-opacity"
-                          title="انقر لتعديل تفضيلات العميل"
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <p className="text-xs font-black text-slate-900 truncate max-w-[115px]">{selectedClient.name}</p>
+                      <span className="text-[10px] font-mono font-bold text-slate-500" dir="ltr">{selectedClient.phone}</span>
+                      {clientTier && (
+                        <span
+                          className={`text-[9px] font-black px-1.5 py-0.2 rounded-full border flex items-center gap-0.5 shrink-0 ${clientTier.badgeBg} ${clientTier.badgeText} ${clientTier.badgeBorder}`}
+                          title={clientTierProgression && !clientTierProgression.isMaxTier && clientTierProgression.nextTier
+                            ? `متبقي ${clientTierProgression.amountNeeded.toFixed(0)} ${settings.currency} للترقية إلى ${clientTierProgression.nextTier.name}`
+                            : clientTier.name}
                         >
-                          {selectedClient.preferences.shavingMethod && (
-                            <span className="text-[8px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded-md flex items-center gap-1">
-                              <Scissors size={10} className="text-indigo-600" />
-                              <span>{selectedClient.preferences.shavingMethod === 'machine' ? 'ماكينة' : selectedClient.preferences.shavingMethod === 'blade' ? 'موس' : selectedClient.preferences.shavingMethod === 'scissors_only' ? 'مقص' : 'مدمج'}</span>
-                            </span>
-                          )}
-                          {selectedClient.preferences.favoriteBeverage && (
-                            <span className="text-[8px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded-md flex items-center gap-1">
-                              <Coffee size={10} className="text-amber-700" />
-                              <span>{selectedClient.preferences.favoriteBeverage}</span>
-                            </span>
-                          )}
-                          {selectedClient.preferences.skinSensitivities && (
-                            <span className="text-[8px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded-md flex items-center gap-1">
-                              <AlertTriangle size={10} className="text-rose-600" />
-                              <span>حساسية بشرة</span>
-                            </span>
-                          )}
-                        </div>
+                          <span>{clientTier.name}</span>
+                          {clientTier.discountPercentage > 0 && <span>({clientTier.discountPercentage}%)</span>}
+                        </span>
                       )}
                     </div>
                   </div>
-                  <button onClick={() => { setSelectedClient(null); setClientSearch(''); setDiscount({ type: 'fixed', value: 0 }); }} className="text-slate-400 hover:text-red-500 p-1 transition-colors">
-                    <X size={14} />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleOpenPreferencesModal}
+                      className="flex items-center gap-1 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-1.5 py-0.5 rounded-md text-[9px] font-bold transition-all cursor-pointer"
+                      title="عرض وتعديل تفضيلات العميل"
+                    >
+                      <Sliders size={10} className="text-indigo-600 shrink-0" />
+                      <span>تفضيلات</span>
+                      {selectedClient.preferences && Object.values(selectedClient.preferences).some(v => !!v) && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      )}
+                    </button>
+                    <button onClick={() => { setSelectedClient(null); setClientSearch(''); setDiscount({ type: 'fixed', value: 0 }); }} className="text-slate-400 hover:text-red-500 p-0.5 transition-colors cursor-pointer" title="إزالة العميل">
+                      <X size={13} />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Client preferences button & points bar */}
-                <div className="flex items-center justify-between text-[9px] bg-slate-50 px-2 py-1 rounded-lg border border-slate-100 font-bold gap-2">
-                  <button
-                    type="button"
-                    onClick={handleOpenPreferencesModal}
-                    className="flex items-center gap-1 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100/90 border border-indigo-200/90 px-2 py-0.5 rounded-md font-bold transition-all cursor-pointer shadow-2xs active:scale-95"
-                    title="عرض وتعديل تفضيلات الحلاقة والضيافة للعميل"
-                  >
-                    <Sliders size={11} className="text-indigo-600 shrink-0" />
-                    <span>تفضيلات العميل</span>
-                    {selectedClient.preferences && Object.values(selectedClient.preferences).some(v => !!v) ? (
-                      <span className="bg-emerald-100 text-emerald-800 text-[8px] px-1 rounded-full font-black">مسجلة</span>
-                    ) : (
-                      <Edit3 size={10} className="text-slate-400" />
+                {/* سطر 2 رفيع جداً: نوع العميل + رصيد الكاش باك + شارات حساسية/تفضيلات سريعة إن وجدت */}
+                <div className="flex items-center justify-between text-[9px] bg-slate-50 px-1.5 py-0.5 rounded-md border border-slate-100 font-bold gap-1.5">
+                  <div className="flex items-center gap-1 flex-wrap min-w-0">
+                    <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                      selectedClient.clientType === 'foreigner' 
+                        ? 'bg-amber-100/90 text-amber-900 border border-amber-300' 
+                        : 'bg-emerald-100/90 text-emerald-900 border border-emerald-300'
+                    }`}>
+                      {selectedClient.clientType === 'foreigner' ? 'أجنبي' : 'مواطن'}
+                    </span>
+                    {selectedClient.preferences?.favoriteBeverage && (
+                      <span onClick={handleOpenPreferencesModal} className="cursor-pointer bg-amber-50 text-amber-800 border border-amber-200 px-1 rounded flex items-center gap-0.5">
+                        <Coffee size={9} />
+                        <span>{selectedClient.preferences.favoriteBeverage}</span>
+                      </span>
                     )}
-                  </button>
-
+                    {selectedClient.preferences?.skinSensitivities && (
+                      <span onClick={handleOpenPreferencesModal} className="cursor-pointer bg-rose-50 text-rose-700 border border-rose-200 px-1 rounded flex items-center gap-0.5">
+                        <AlertTriangle size={9} />
+                        <span>حساسية</span>
+                      </span>
+                    )}
+                  </div>
                   <span className="text-purple-700 shrink-0">
                     كاش باك: <strong className="font-mono">{(selectedClient.cashback !== undefined ? selectedClient.cashback : selectedClient.loyaltyPoints || 0).toFixed(1)} {settings.currency}</strong>
                   </span>
@@ -4885,18 +4938,19 @@ export function POSScreen({
           ) : (
             cart.map(c => {
               const hasReferralCommission = c.type === 'service' && c.item.referralCommissionAmount;
+              const isDiscountOpen = Boolean(expandedDiscountCartIds[c.cartId] || (Number(c.discount || 0) > 0));
+              const isServiceMissingEmp = Boolean(
+                settings.requireEmployeeForServices && 
+                (c.type === 'service' || !c.type) && 
+                (!c.employeeId || c.employeeId === 'any' || c.employeeId.trim() === '')
+              );
               return (
-                <div key={c.cartId} className="bg-white border border-slate-200/90 rounded-2xl p-3 shadow-2xs flex flex-col gap-2 transition-all hover:border-slate-300">
-                  <div className="flex justify-between items-start">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md flex items-center gap-1 ${c.type === 'product' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'}`}>
-                          {c.type === 'product' ? <Package size={10} /> : <Scissors size={10} />}
-                          <span>{c.type === 'product' ? 'منتج' : 'خدمة'}</span>
-                        </span>
-                        <h5 className="font-extrabold text-slate-900 text-xs leading-tight">{c.item.name}</h5>
-                      </div>
-                      <div className="flex items-center gap-2 mt-1">
+                <div key={c.cartId} className="bg-white border border-slate-200/90 rounded-xl px-2.5 py-2 shadow-2xs flex flex-col gap-1.5 transition-all hover:border-slate-300">
+                  {/* السطر 1: الاسم + السعر + الكمية + الحذف */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h5 className="font-extrabold text-slate-900 text-xs leading-tight truncate max-w-[140px]" title={c.item.name}>{c.item.name}</h5>
                         {editingCartId === c.cartId ? (
                           <div className="flex items-center gap-1">
                             <input
@@ -4905,26 +4959,26 @@ export function POSScreen({
                               step="any"
                               value={customPriceInput}
                               onChange={e => setCustomPriceInput(e.target.value === '' ? '' : Number(e.target.value))}
-                              className="w-16 px-1.5 py-0.5 border border-primary rounded text-xs font-bold text-slate-800"
+                              className="w-14 px-1 py-0.2 border border-primary rounded text-[11px] font-bold text-slate-800"
                               autoFocus
                             />
                             <button
                               onClick={() => handleSaveCustomPrice(c.cartId)}
-                              className="px-1.5 py-0.5 bg-primary text-white text-[10px] font-bold rounded"
+                              className="px-1.5 py-0.2 bg-primary text-white text-[10px] font-bold rounded"
                             >
                               حفظ
                             </button>
                             <button
                               onClick={() => setEditingCartId(null)}
-                              className="px-1 py-0.5 text-slate-400 hover:text-slate-600 cursor-pointer flex items-center justify-center"
+                              className="px-0.5 text-slate-400 hover:text-slate-600 cursor-pointer flex items-center justify-center"
                             >
                               <X size={10} />
                             </button>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p 
-                              className={`text-primary font-black text-xs ${canEditItemPrice ? 'cursor-pointer hover:underline flex items-center' : ''}`}
+                          <div className="flex items-center gap-1">
+                            <span 
+                              className={`text-primary font-black text-[11px] font-mono ${canEditItemPrice ? 'cursor-pointer hover:underline inline-flex items-center' : ''}`}
                               onClick={() => {
                                 if (canEditItemPrice) {
                                   setEditingCartId(c.cartId);
@@ -4933,22 +4987,17 @@ export function POSScreen({
                               }}
                               title={canEditItemPrice ? "انقر لتعديل السعر في الفاتورة" : undefined}
                             >
-                              <span>{getCartItemPrice(c)} {settings.currency}</span>
-                              {canEditItemPrice && <Edit3 size={10} className="text-slate-400 mr-1" />}
-                            </p>
-                            {((c.item?.originalPrice && c.item.originalPrice > getCartItemPrice(c)) || (Number(c.discount || c.item?.discount) > 0)) && (
-                              <span className="text-[10px] text-slate-400 line-through font-mono">
-                                {(c.item?.originalPrice || (getCartItemPrice(c) + Number(c.discount || c.item?.discount || 0))).toFixed(2)}
-                              </span>
-                            )}
-                            {(Number(c.discount || c.item?.discount) > 0 || (c.item?.originalPrice && c.item.originalPrice > getCartItemPrice(c))) && (
-                              <span className="text-[9px] bg-rose-50 text-rose-700 border border-rose-200 font-extrabold px-1.5 py-0.5 rounded-md">
-                                خصم: -{(Number(c.discount || c.item?.discount) || (c.item?.originalPrice - getCartItemPrice(c))).toFixed(2)} {settings.currency}
+                              {getCartItemPrice(c)} {settings.currency}
+                              {canEditItemPrice && <Edit3 size={9} className="text-slate-400 mr-0.5" />}
+                            </span>
+                            {(Number(c.discount || c.item?.discount) > 0) && (
+                              <span className="text-[9px] bg-rose-50 text-rose-700 border border-rose-200 font-extrabold px-1 rounded">
+                                -{Number(c.discount || c.item?.discount).toFixed(0)}
                               </span>
                             )}
                             {c.quantity > 1 && (
-                              <span className="text-[10px] text-slate-400 font-bold">
-                                (الإجمالي: {(getCartItemPrice(c) * (c.quantity || 1)).toFixed(2)} {settings.currency})
+                              <span className="text-[9px] text-slate-400 font-mono font-bold">
+                                ({(getCartItemPrice(c) * (c.quantity || 1)).toFixed(0)})
                               </span>
                             )}
                           </div>
@@ -4956,9 +5005,9 @@ export function POSScreen({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5">
-                        <button onClick={() => updateQuantity(c.cartId, 1)} className="p-1 text-slate-700 hover:text-primary transition-colors" title="زيادة الكمية"><Plus size={12} /></button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center bg-slate-100 border border-slate-200 rounded-md p-0.5">
+                        <button onClick={() => updateQuantity(c.cartId, 1)} className="p-0.5 text-slate-700 hover:text-primary transition-colors cursor-pointer" title="زيادة الكمية"><Plus size={11} /></button>
                         <input
                           type="number"
                           min="1"
@@ -4970,116 +5019,94 @@ export function POSScreen({
                               setDirectQuantity(c.cartId, 1);
                             }
                           }}
-                          className="w-12 text-center text-xs font-black font-mono bg-white border border-slate-200 rounded px-0.5 py-0.5 outline-none focus:border-primary text-slate-900"
-                          title="الكمية (يمكن كتابة الرقم مباشرة كـ 100 أو غيره)"
+                          className="w-8 text-center text-[11px] font-black font-mono bg-white border border-slate-200 rounded px-0.5 outline-none focus:border-primary text-slate-900"
+                          title="الكمية"
                         />
-                        <button onClick={() => updateQuantity(c.cartId, -1)} className="p-1 text-slate-700 hover:text-red-500 transition-colors" title="إنقاص الكمية"><Minus size={12} /></button>
+                        <button onClick={() => updateQuantity(c.cartId, -1)} className="p-0.5 text-slate-700 hover:text-red-500 transition-colors cursor-pointer" title="إنقاص الكمية"><Minus size={11} /></button>
                       </div>
                       {canVoidCart ? (
-                        <button onClick={() => removeFromCart(c.cartId)} className="text-slate-400 hover:text-red-500 p-1 transition-colors" title="حذف البند من السلة">
-                          <Trash2 size={14} />
+                        <button onClick={() => removeFromCart(c.cartId)} className="text-slate-400 hover:text-red-500 p-0.5 transition-colors cursor-pointer" title="حذف البند من السلة">
+                          <Trash2 size={13} />
                         </button>
                       ) : (
-                        <span className="text-slate-300 p-1 cursor-not-allowed opacity-40" title="لا تملك صلاحية حذف البنود من السلة">
-                          <Trash2 size={14} />
+                        <span className="text-slate-300 p-0.5 cursor-not-allowed opacity-40" title="لا تملك صلاحية حذف البنود من السلة">
+                          <Trash2 size={13} />
                         </span>
                       )}
                     </div>
                   </div>
                   
-                  {/* Performer & Referral (فتح شغل) Controls Row */}
-                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-100">
-                    {/* 1. Performer */}
-                    <div>
-                      {(() => {
-                        const isServiceMissingEmp = Boolean(
-                          settings.requireEmployeeForServices && 
-                          (c.type === 'service' || !c.type) && 
-                          (!c.employeeId || c.employeeId === 'any' || c.employeeId.trim() === '')
-                        );
-                        return (
-                          <>
-                            <label className="block text-[9px] font-bold text-slate-500 mb-0.5 flex items-center justify-between">
-                              <span className="flex items-center gap-1">
-                                <Scissors size={10} className={isServiceMissingEmp ? 'text-rose-600' : 'text-slate-400'} />
-                                <span className={isServiceMissingEmp ? 'text-rose-700 font-black' : ''}>الفني المنفذ:</span>
-                              </span>
-                              {isServiceMissingEmp && (
-                                <span className="text-[8px] text-rose-700 font-black bg-rose-100 px-1 py-0.2 rounded border border-rose-300 animate-pulse">
-                                  مطلوب للسداد
-                                </span>
-                              )}
-                            </label>
-                            <select 
-                              className={`text-[11px] rounded-lg px-2 py-1 w-full outline-none cursor-pointer transition-all font-semibold ${
-                                isServiceMissingEmp
-                                  ? 'bg-rose-50 border-2 border-rose-400 text-rose-950 ring-1 ring-rose-300 focus:border-rose-600'
-                                  : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-primary'
-                              }`}
-                              value={c.employeeId}
-                              onChange={(e) => updateEmployee(c.cartId, e.target.value)}
-                            >
-                              <option value="">اختر المنفذ...</option>
-                              {performerEmployees.map(emp => (
-                                <option key={emp.id} value={emp.id}>{emp.name}</option>
-                              ))}
-                              {c.employeeId && !performerEmployees.some(e => e.id === c.employeeId) && (
-                                <option value={c.employeeId}>
-                                  {employees.find(e => e.id === c.employeeId)?.name || c.employeeId}
-                                </option>
-                              )}
-                            </select>
-                          </>
-                        );
-                      })()}
-                    </div>
+                  {/* السطر 2 المضغوط: [المنفذ ▾] + [إحالة ▾] + أيقونة خصم الخدمة (%) */}
+                  <div className="flex items-center gap-1.5 pt-1 border-t border-slate-100">
+                    {/* 1. المنفذ */}
+                    <select 
+                      className={`flex-1 min-w-0 text-[11px] rounded-lg px-1.5 py-1 outline-none cursor-pointer transition-all font-semibold ${
+                        isServiceMissingEmp
+                          ? 'bg-rose-50 border border-rose-400 text-rose-950 ring-1 ring-rose-300 focus:border-rose-600'
+                          : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-primary'
+                      }`}
+                      value={c.employeeId}
+                      onChange={(e) => updateEmployee(c.cartId, e.target.value)}
+                      title={isServiceMissingEmp ? 'مطلوب تحديد الموظف المنفذ للسداد' : 'الفني المنفذ'}
+                    >
+                      <option value="">{isServiceMissingEmp ? 'المنفذ (مطلوب)*' : 'اختر المنفذ...'}</option>
+                      {performerEmployees.map(emp => (
+                        <option key={emp.id} value={emp.id}>{emp.name}</option>
+                      ))}
+                      {c.employeeId && !performerEmployees.some(e => e.id === c.employeeId) && (
+                        <option value={c.employeeId}>
+                          {employees.find(e => e.id === c.employeeId)?.name || c.employeeId}
+                        </option>
+                      )}
+                    </select>
 
-                    {/* 2. Referral / فتح شغل */}
-                    {c.type === 'service' ? (
-                      <div>
-                        <label className="block text-[9px] font-bold text-amber-800 mb-0.5 flex items-center justify-between">
-                          <span className="flex items-center gap-1">
-                            <Zap size={10} className="text-amber-600" />
-                            <span>إحالة (فتح شغل):</span>
-                          </span>
-                          {hasReferralCommission ? (
-                            <span className="text-[8px] font-mono font-black text-amber-700 bg-amber-100/80 px-1 rounded">
-                              {c.item.referralCommissionType === 'fixed' ? `+${c.item.referralCommissionAmount}` : `+${c.item.referralCommissionAmount}%`}
-                            </span>
-                          ) : null}
-                        </label>
-                        <select 
-                          className="text-[11px] bg-amber-50/60 border border-amber-200 rounded-lg px-2 py-1 w-full outline-none focus:border-amber-500 cursor-pointer transition-colors text-amber-950 font-bold"
-                          value={c.referralEmployeeId || ''}
-                          onChange={(e) => updateReferralEmployee(c.cartId, e.target.value)}
-                        >
-                          <option value="">بدون إحالة...</option>
-                          {referralEmployees.map(emp => (
-                            <option key={emp.id} value={emp.id}>{emp.name}</option>
-                          ))}
-                          {c.referralEmployeeId && !referralEmployees.some(e => e.id === c.referralEmployeeId) && (
-                            <option value={c.referralEmployeeId}>
-                              {employees.find(e => e.id === c.referralEmployeeId)?.name || c.referralEmployeeId}
-                            </option>
-                          )}
-                        </select>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1 text-[10px] text-slate-400 self-end pb-1 font-bold">
-                        <Package size={11} className="text-slate-400" />
-                        <span>منتج بيع مباشر</span>
-                      </div>
+                    {/* 2. الإحالة (للخدمات فقط) */}
+                    {c.type === 'service' && (
+                      <select 
+                        className="flex-1 min-w-0 text-[11px] bg-amber-50/60 border border-amber-200 rounded-lg px-1.5 py-1 outline-none focus:border-amber-500 cursor-pointer transition-colors text-amber-950 font-bold"
+                        value={c.referralEmployeeId || ''}
+                        onChange={(e) => updateReferralEmployee(c.cartId, e.target.value)}
+                        title={hasReferralCommission ? `إحالة / فتح شغل (+${c.item.referralCommissionAmount}${c.item.referralCommissionType === 'fixed' ? '' : '%'})` : 'إحالة (فتح شغل)'}
+                      >
+                        <option value="">إحالة: لا يوجد</option>
+                        {referralEmployees.map(emp => (
+                          <option key={emp.id} value={emp.id}>{emp.name}</option>
+                        ))}
+                        {c.referralEmployeeId && !referralEmployees.some(e => e.id === c.referralEmployeeId) && (
+                          <option value={c.referralEmployeeId}>
+                            {employees.find(e => e.id === c.referralEmployeeId)?.name || c.referralEmployeeId}
+                          </option>
+                        )}
+                      </select>
+                    )}
+
+                    {/* 3. زر أيقونة % لفتح خصم الخدمة عند الحاجة فقط */}
+                    {(c.type === 'service' || c.type === 'product') && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedDiscountCartIds(prev => ({ ...prev, [c.cartId]: !isDiscountOpen }))}
+                        className={`h-7 px-1.5 rounded-lg border text-[10px] font-black flex items-center gap-0.5 shrink-0 cursor-pointer transition-all ${
+                          Number(c.discount || 0) > 0
+                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                            : isDiscountOpen
+                              ? 'bg-slate-200 text-slate-800 border-slate-300'
+                              : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                        }`}
+                        title={hasOverallDiscount ? 'خصم البند معطل لوجود خصم شامل' : 'خصم على هذه الخدمة/المنتج'}
+                      >
+                        <Tag size={11} />
+                        <span>%</span>
+                      </button>
                     )}
                   </div>
 
-                  {/* 3. Service / Product Discount Row */}
-                  {(c.type === 'service' || c.type === 'product') && (
-                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-xs">
+                  {/* حقل خصم الخدمة (يظهر فقط عند النقر على أيقونة % أو وجود خصم مسجل) */}
+                  {isDiscountOpen && (c.type === 'service' || c.type === 'product') && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
                       <label className="text-[10px] font-bold text-rose-700 flex items-center gap-1 shrink-0">
-                        <Tag size={10} className="text-rose-600" />
                         <span>خصم {c.type === 'product' ? 'المنتج' : 'الخدمة'}:</span>
                         {hasOverallDiscount && (
-                          <span className="text-[9px] text-amber-700 bg-amber-100/90 font-bold px-1.5 py-0.5 rounded border border-amber-300">
+                          <span className="text-[9px] text-amber-700 bg-amber-100/90 font-bold px-1 rounded border border-amber-300">
                             معطل (خصم شامل)
                           </span>
                         )}
@@ -5094,7 +5121,6 @@ export function POSScreen({
                           onChange={(e) => handleUpdateLineDiscount(c.cartId, e.target.value)}
                           placeholder="0"
                           className="w-16 border border-slate-200 rounded px-1.5 py-0.5 text-center text-xs font-mono font-bold outline-none focus:border-rose-400 disabled:bg-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
-                          title={hasOverallDiscount ? "معطل لوجود خصم شامل على الفاتورة" : (!canApplyDiscount ? "ليس لديك صلاحية لتعديل الخصم" : `خصم على إجمالي ${c.type === 'product' ? 'هذا المنتج' : 'هذه الخدمة'}`)}
                         />
                         <span className="text-[10px] text-slate-500 font-bold">{settings.currency}</span>
                       </div>
@@ -5107,130 +5133,18 @@ export function POSScreen({
         </div>
 
         {/* 4. Compact Summary & Checkout Bottom Bar */}
-        <div className="bg-white border-t border-slate-200 p-3 space-y-2 shadow-[0_-4px_20px_-10px_rgba(0,0,0,0.1)] shrink-0">
+        <div className="bg-white border-t border-slate-200 px-3 py-2 space-y-1.5 shadow-[0_-4px_20px_-10px_rgba(0,0,0,0.1)] shrink-0">
           
-          {/* Quick Options Bar (Warranty, Wasel & Photos) */}
-          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 text-[10px]">
-            <div className="flex items-center gap-2 flex-wrap">
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input 
-                  type="checkbox"
-                  checked={isRemedyInvoice}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setIsRemedyInvoice(checked);
-                    if (checked) {
-                      setIsWaselInvoice(false);
-                    }
-                  }}
-                  className="w-3.5 h-3.5 text-purple-600 rounded"
-                />
-                <span className="font-black text-purple-950 flex items-center gap-1">
-                  <Wrench size={12} className="text-purple-700" />
-                  <span>إصلاح مجاني (ضمان)</span>
-                </span>
-              </label>
-
-              <label className="flex items-center gap-1 cursor-pointer">
-                <input 
-                  type="checkbox"
-                  checked={isWaselInvoice}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setIsWaselInvoice(checked);
-                    if (checked) {
-                      setIsRemedyInvoice(false);
-                      if (!waselRecipientName && selectedClient?.name) {
-                        setWaselRecipientName(selectedClient.name);
-                      }
-                      setShowWaselModal(true);
-                    }
-                  }}
-                  className="w-3.5 h-3.5 text-amber-600 rounded"
-                />
-                <span className="font-black text-amber-950 flex items-center gap-1">
-                  <Gift size={12} className="text-amber-600" />
-                  <span>واصل (مجاني)</span>
-                </span>
-              </label>
-
-              {isWaselInvoice && (
-                <button
-                  type="button"
-                  onClick={() => setShowWaselModal(true)}
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition-colors flex items-center gap-1 ${
-                    waselRecipientName.trim() && waselReason.trim() 
-                      ? 'bg-amber-50 text-amber-800 border-amber-300' 
-                      : 'bg-rose-50 text-rose-700 border-rose-300 animate-pulse'
-                  }`}
-                  title="تعديل بيانات واصل (المستفيد والسبب)"
-                >
-                  <Edit3 size={10} />
-                  <span>{waselRecipientName.trim() ? `${waselRecipientName.trim().slice(0, 10)}...` : 'إكمال البيانات *'}</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <label className={`cursor-pointer px-1.5 py-0.5 rounded-lg text-[9px] font-black border transition-colors flex items-center gap-1 ${beforePhotoUrl ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                <Camera size={11} className={beforePhotoUrl ? 'text-emerald-700' : 'text-slate-500'} />
-                <span>{beforePhotoUrl ? <span className="inline-flex items-center gap-0.5"><span>قبل</span><Check size={10} /></span> : '+ صورة قبل'}</span>
-                <input type="file" accept="image/*" onChange={e => handleInvoicePhotoUpload(e, 'before')} className="hidden" />
-              </label>
-              <label className={`cursor-pointer px-1.5 py-0.5 rounded-lg text-[9px] font-black border transition-colors flex items-center gap-1 ${afterPhotoUrl ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
-                <Camera size={11} className={afterPhotoUrl ? 'text-emerald-700' : 'text-slate-500'} />
-                <span>{afterPhotoUrl ? <span className="inline-flex items-center gap-0.5"><span>بعد</span><Check size={10} /></span> : '+ صورة بعد'}</span>
-                <input type="file" accept="image/*" onChange={e => handleInvoicePhotoUpload(e, 'after')} className="hidden" />
-              </label>
-            </div>
-          </div>
-
-          {/* Wasel Active Notification Banner */}
-          {isWaselInvoice && (
-            <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2 text-xs text-amber-900 flex items-center justify-between shadow-2xs">
-              <div className="flex items-center gap-1.5 truncate">
-                <div className="p-1 bg-amber-200/80 rounded-lg text-amber-800 shrink-0">
-                  <Gift size={13} />
-                </div>
-                <div className="truncate text-[11px]">
-                  <strong className="text-amber-950">فاتورة واصل مجانية:</strong>{' '}
-                  <span className="font-bold text-amber-800">{waselRecipientName.trim() ? `المستفيد (${waselRecipientName.trim()})` : 'يرجى كتابة اسم المستفيد *'}</span>{' '}
-                  <span className="text-slate-400">|</span>{' '}
-                  <span className="text-slate-600">{waselReason.trim() ? waselReason.trim() : 'يرجى كتابة السبب *'}</span>
-                </div>
-              </div>
-              <button 
-                type="button" 
-                onClick={() => setShowWaselModal(true)} 
-                className="text-[10px] font-black bg-amber-200/70 hover:bg-amber-200 text-amber-900 px-2 py-0.5 rounded-md transition-colors shrink-0 mr-1"
-              >
-                تعديل
-              </button>
-            </div>
-          )}
-
-          {/* Compact Calculations Grid */}
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-            <div className="flex justify-between items-center text-slate-600">
+          {/* Compact Calculations Grid + Collapsible Coupon Button */}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 text-slate-600">
               <span>المجموع:</span>
               <span className="font-bold font-mono text-slate-800">{subtotal.toFixed(2)} {settings.currency}</span>
             </div>
 
-            <div className="flex justify-between items-center text-slate-600">
-              <span className="flex items-center gap-1">
-                <span>الخصم:</span>
-                {appliedPromo && (
-                  <span className="text-[10px] text-amber-700 bg-amber-100/90 font-bold px-1.5 py-0.5 rounded border border-amber-300">
-                    معطل (برومو كود)
-                  </span>
-                )}
-                {hasLineDiscounts && (
-                  <span className="text-[10px] text-amber-700 bg-amber-100/90 font-bold px-1.5 py-0.5 rounded border border-amber-300">
-                    معطل (خصم خدمات)
-                  </span>
-                )}
-              </span>
-              <div className="flex items-center gap-1" title={hasLineDiscounts ? "معطل لوجود خصم على مستوى الخدمات" : (appliedPromo ? "لا يُسمح بعمل خصم يدوي عند استخدام برومو كود" : (!canApplyDiscount ? "ليس لديك صلاحية لتعديل أو منح الخصم" : undefined))}>
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 text-slate-600" title={hasLineDiscounts ? "معطل لوجود خصم على مستوى الخدمات" : (appliedPromo ? "لا يُسمح بعمل خصم يدوي عند استخدام برومو كود" : (!canApplyDiscount ? "ليس لديك صلاحية لتعديل أو منح الخصم" : "خصم شامل على الفاتورة"))}>
+                <span className="text-[11px]">خصم:</span>
                 <input 
                   type="number" 
                   disabled={isRemedyInvoice || isWaselInvoice || !canApplyDiscount || !!appliedPromo || hasLineDiscounts}
@@ -5239,7 +5153,7 @@ export function POSScreen({
                     if (!canApplyDiscount || appliedPromo || hasLineDiscounts) return;
                     setDiscount({...discount, value: Number(e.target.value)});
                   }}
-                  className="w-12 border border-slate-200 rounded px-1 py-0.5 text-center text-xs outline-none focus:border-primary disabled:bg-slate-100 disabled:opacity-60 disabled:cursor-not-allowed font-mono font-bold"
+                  className="w-11 border border-slate-200 rounded px-1 py-0.5 text-center text-xs outline-none focus:border-primary disabled:bg-slate-100 disabled:opacity-60 disabled:cursor-not-allowed font-mono font-bold"
                   placeholder="0"
                 />
                 <select 
@@ -5249,79 +5163,95 @@ export function POSScreen({
                     if (!canApplyDiscount || appliedPromo || hasLineDiscounts) return;
                     setDiscount({...discount, type: e.target.value as 'percentage'|'fixed'});
                   }}
-                  className="border border-slate-200 rounded px-0.5 text-[10px] outline-none cursor-pointer disabled:bg-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="border border-slate-200 rounded px-0.5 py-0.5 text-[10px] outline-none cursor-pointer disabled:bg-slate-100 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="fixed">{settings.currency}</option>
                   <option value="percentage">%</option>
                 </select>
               </div>
-            </div>
 
-            {settings.vatEnabled && !isRemedyInvoice && !isWaselInvoice && (
-              <div className="flex justify-between items-center text-slate-500 text-[11px]">
-                <span>الضريبة ({settings.vatRate}%):</span>
-                <span className="font-bold font-mono">{vatAmount.toFixed(2)}</span>
-              </div>
-            )}
-
-            {advanceDeduction > 0 && !isRemedyInvoice && !isWaselInvoice && (
-              <div className="flex justify-between items-center text-emerald-700 bg-emerald-50/80 px-2 py-1 rounded-md text-[11px] font-bold border border-emerald-200/60">
-                <span>المدفوع مقدماً (عربون الحجز):</span>
-                <span className="font-mono font-black text-emerald-800">-{advanceDeduction.toFixed(2)} {settings.currency}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Promo Code Input & Active Badge */}
-          <div className="bg-purple-50/60 border border-purple-200/80 rounded-xl p-2 flex flex-col gap-1.5">
-            {!appliedPromo ? (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={promoCodeInput}
-                  disabled={isRemedyInvoice || isWaselInvoice}
-                  onChange={e => setPromoCodeInput(e.target.value.toUpperCase())}
-                  placeholder="برومو كود (مثل TEMO25)..."
-                  className="flex-1 px-2.5 py-1 bg-white border border-purple-200 rounded-lg text-xs font-mono font-bold uppercase outline-none focus:border-purple-500 disabled:bg-slate-100 disabled:opacity-60"
-                  onKeyDown={e => { if (e.key === 'Enter') handleApplyPromoCode(); }}
-                />
+              {!appliedPromo && (
                 <button
                   type="button"
                   disabled={isRemedyInvoice || isWaselInvoice}
-                  onClick={handleApplyPromoCode}
-                  className="px-3 py-1 bg-purple-600 hover:bg-purple-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-bold transition-all shadow-xs"
+                  onClick={() => setShowPromoCodeInput(prev => !prev)}
+                  className={`px-2 py-0.5 rounded-lg border text-[10px] font-black flex items-center gap-0.5 shrink-0 cursor-pointer transition-colors disabled:opacity-40 ${
+                    showPromoCodeInput
+                      ? 'bg-purple-600 text-white border-purple-600'
+                      : 'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100'
+                  }`}
+                  title="إدخال برومو كود / كوبون خصم"
                 >
-                  تطبيق
+                  <Tag size={10} />
+                  <span>+ كوبون</span>
                 </button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between text-xs font-bold text-purple-900 bg-purple-100/80 px-2 py-1 rounded-lg">
+              )}
+            </div>
+          </div>
+
+          {(settings.vatEnabled || advanceDeduction > 0) && !isRemedyInvoice && !isWaselInvoice && (
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              {settings.vatEnabled && (
+                <span className="text-slate-500 font-bold">
+                  الضريبة ({settings.vatRate}%): <strong className="font-mono">{vatAmount.toFixed(2)}</strong>
+                </span>
+              )}
+              {advanceDeduction > 0 && (
+                <span className="text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 font-bold">
+                  عربون مدفوع: <strong className="font-mono">-{advanceDeduction.toFixed(2)} {settings.currency}</strong>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Promo Code Input (only visible when toggled or applied) */}
+          {(showPromoCodeInput || appliedPromo || promoError) && (
+            <div className="bg-purple-50/70 border border-purple-200/80 rounded-xl p-1.5 flex flex-col gap-1">
+              {!appliedPromo ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={promoCodeInput}
+                    disabled={isRemedyInvoice || isWaselInvoice}
+                    onChange={e => setPromoCodeInput(e.target.value.toUpperCase())}
+                    placeholder="برومو كود (مثل TEMO25)..."
+                    className="flex-1 px-2 py-1 bg-white border border-purple-200 rounded-lg text-xs font-mono font-bold uppercase outline-none focus:border-purple-500 disabled:bg-slate-100 disabled:opacity-60"
+                    onKeyDown={e => { if (e.key === 'Enter') handleApplyPromoCode(); }}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    disabled={isRemedyInvoice || isWaselInvoice}
+                    onClick={handleApplyPromoCode}
+                    className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
+                  >
+                    تطبيق
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-[11px] font-bold text-purple-900 bg-purple-100/80 px-2 py-1 rounded-lg">
                   <span className="flex items-center gap-1">
-                    <Tag size={13} className="text-purple-700" />
-                    <span>تم تطبيق الكود: <strong>{appliedPromo.code}</strong> (-{promoDiscountAmount.toFixed(2)} {settings.currency})</span>
+                    <Tag size={12} className="text-purple-700" />
+                    <span>كود <strong>{appliedPromo.code}</strong> (-{promoDiscountAmount.toFixed(2)} {settings.currency})</span>
                   </span>
                   <button
                     type="button"
-                    onClick={handleRemovePromo}
-                    className="text-purple-600 hover:text-red-600 p-0.5 cursor-pointer flex items-center justify-center"
+                    onClick={() => { handleRemovePromo(); setShowPromoCodeInput(false); }}
+                    className="text-purple-600 hover:text-red-600 p-0.5 cursor-pointer"
                     title="إلغاء البرومو كود"
                   >
                     <X size={12} />
                   </button>
                 </div>
-                <div className="text-[10px] text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-bold">
-                  * تم إيقاف الخصم اليدوي ولا يُحتسب كاش باك على هذه الفاتورة.
+              )}
+              {promoError && (
+                <div className="text-[10px] text-red-600 font-bold flex items-center gap-1">
+                  <AlertCircle size={11} />
+                  <span>{promoError}</span>
                 </div>
-              </div>
-            )}
-            {promoError && (
-              <div className="text-[10px] text-red-600 font-bold flex items-center gap-1">
-                <AlertCircle size={12} />
-                <span>{promoError}</span>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           {/* Tier Discount Banner if active */}
           {!appliedPromo && clientTier && clientTier.discountPercentage > 0 && discount.value === clientTier.discountPercentage && discount.type === 'percentage' && !isRemedyInvoice && !isWaselInvoice && (
@@ -5332,24 +5262,19 @@ export function POSScreen({
           )}
 
           {isSubscriptionBlocked && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-2 text-center space-y-0.5">
-              <div className="flex items-center justify-center gap-1 text-rose-700 font-black text-[11px]">
-                <AlertCircle size={13} />
+            <div className="bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 text-center">
+              <div className="flex items-center justify-center gap-1 text-rose-700 font-black text-[10px]">
+                <AlertCircle size={12} />
                 <span>الاشتراك غير نشط (وضع القراءة فقط)</span>
               </div>
             </div>
           )}
 
-          {/* تنبيه إلزام تسجيل موظف لكل خدمة مضافة */}
+          {/* تنبيه مضغوط في سطر واحد لإلزام تسجيل موظف لكل خدمة */}
           {hasUnassignedServices && (
-            <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-xl p-2.5 flex items-center gap-2 text-xs font-bold animate-in fade-in shadow-2xs">
-              <AlertTriangle size={16} className="text-rose-600 shrink-0" />
-              <div className="leading-tight">
-                <span className="font-black">مطلوب تحديد الموظف المنفذ:</span>
-                <span className="text-[11px] block text-rose-800 font-medium">
-                  يوجد ({unassignedServicesCount}) خدمة بدون موظف. يرجى اختيار المنفذ في السلة لتفعيل السداد.
-                </span>
-              </div>
+            <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-lg px-2 py-1 flex items-center gap-1.5 text-[11px] font-bold">
+              <AlertTriangle size={13} className="text-rose-600 shrink-0" />
+              <span className="truncate">مطلوب تحديد المنفذ لـ ({unassignedServicesCount}) خدمة لتفعيل السداد</span>
             </div>
           )}
 
@@ -5441,6 +5366,64 @@ export function POSScreen({
               <div className="text-center mb-2">
                 <p className="text-slate-500 text-xs mb-0.5 font-bold">صافي المبلغ المطلوب سداده</p>
                 <p className="text-3xl font-extrabold text-primary">{finalTotal.toFixed(2)} <span className="text-sm font-normal text-slate-500">{settings.currency}</span></p>
+              </div>
+
+              {/* خيارات الفاتورة الإضافية داخل نافذة السداد: إصلاح مجاني / واصل / صور قبل وبعد */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input 
+                      type="checkbox"
+                      checked={isRemedyInvoice}
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        setIsRemedyInvoice(checked);
+                        if (checked) setIsWaselInvoice(false);
+                      }}
+                      className="w-3.5 h-3.5 text-purple-600 rounded"
+                    />
+                    <span className="font-black text-purple-950 flex items-center gap-1">
+                      <Wrench size={12} className="text-purple-700" />
+                      <span>إصلاح مجاني (ضمان)</span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input 
+                      type="checkbox"
+                      checked={isWaselInvoice}
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        setIsWaselInvoice(checked);
+                        if (checked) {
+                          setIsRemedyInvoice(false);
+                          if (!waselRecipientName && selectedClient?.name) {
+                            setWaselRecipientName(selectedClient.name);
+                          }
+                          setShowWaselModal(true);
+                        }
+                      }}
+                      className="w-3.5 h-3.5 text-amber-600 rounded"
+                    />
+                    <span className="font-black text-amber-950 flex items-center gap-1">
+                      <Gift size={12} className="text-amber-600" />
+                      <span>واصل (مجاني)</span>
+                    </span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className={`cursor-pointer px-2 py-1 rounded-lg text-[10px] font-black border transition-colors flex items-center gap-1 ${beforePhotoUrl ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`}>
+                    <Camera size={11} className={beforePhotoUrl ? 'text-emerald-700' : 'text-slate-500'} />
+                    <span>{beforePhotoUrl ? <span className="inline-flex items-center gap-0.5"><span>قبل</span><Check size={10} /></span> : '+ صورة قبل'}</span>
+                    <input type="file" accept="image/*" onChange={e => handleInvoicePhotoUpload(e, 'before')} className="hidden" />
+                  </label>
+                  <label className={`cursor-pointer px-2 py-1 rounded-lg text-[10px] font-black border transition-colors flex items-center gap-1 ${afterPhotoUrl ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}`}>
+                    <Camera size={11} className={afterPhotoUrl ? 'text-emerald-700' : 'text-slate-500'} />
+                    <span>{afterPhotoUrl ? <span className="inline-flex items-center gap-0.5"><span>بعد</span><Check size={10} /></span> : '+ صورة بعد'}</span>
+                    <input type="file" accept="image/*" onChange={e => handleInvoicePhotoUpload(e, 'after')} className="hidden" />
+                  </label>
+                </div>
               </div>
 
               {isWaselInvoice ? (
