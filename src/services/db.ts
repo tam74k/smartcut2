@@ -1406,6 +1406,9 @@ export const DB = {
       res.salonGallery = Array.isArray(uiSet.salonGallery)
         ? uiSet.salonGallery.filter((g: any) => !g?.salonId || g.salonId === validSalonId)
         : [];
+      res.visitEvaluations = Array.isArray(uiSet.visitEvaluations)
+        ? uiSet.visitEvaluations.filter((v: any) => !v?.salonId || v.salonId === validSalonId)
+        : [];
 
       // ربط حقل evolution_api_url في جدول app_settings بشكل مباشر وصريح
       res.evolutionApiUrl = data.evolution_api_url || res.evolutionApiUrl || (data as any)?.evolutionApiUrl || null;
@@ -1442,6 +1445,59 @@ export const DB = {
 
       return res;
     } catch (e) { return null; }
+  },
+
+  async saveVisitEvaluation(salonId: string, record: any): Promise<boolean> {
+    const client = sb();
+    if (!client || !salonId || !record) return false;
+    try {
+      const validSalonId = toSalonUUID(salonId);
+      const { data: existing } = await client
+        .from('app_settings')
+        .select('id, ui_settings')
+        .eq('salon_id', validSalonId)
+        .limit(1)
+        .maybeSingle();
+      if (!existing?.id) return false;
+      const uiSet = (existing.ui_settings && typeof existing.ui_settings === 'object') ? existing.ui_settings : {};
+      const currentList = Array.isArray(uiSet.visitEvaluations) ? uiSet.visitEvaluations : [];
+      const cleanRecord = { ...record, salonId: validSalonId };
+      const nextList = [cleanRecord, ...currentList.filter((r: any) => r?.id !== cleanRecord.id)].slice(0, 500);
+      const { error } = await client
+        .from('app_settings')
+        .update({ ui_settings: { ...uiSet, visitEvaluations: nextList }, updated_at: new Date().toISOString() })
+        .eq('id', existing.id);
+      return !error;
+    } catch (e) {
+      console.warn('DB.saveVisitEvaluation error:', e);
+      return false;
+    }
+  },
+
+  async updateVisitEvaluationFields(salonId: string, evaluationId: string, patch: Record<string, any>): Promise<boolean> {
+    const client = sb();
+    if (!client || !salonId || !evaluationId) return false;
+    try {
+      const validSalonId = toSalonUUID(salonId);
+      const { data: existing } = await client
+        .from('app_settings')
+        .select('id, ui_settings')
+        .eq('salon_id', validSalonId)
+        .limit(1)
+        .maybeSingle();
+      if (!existing?.id) return false;
+      const uiSet = (existing.ui_settings && typeof existing.ui_settings === 'object') ? existing.ui_settings : {};
+      const currentList = Array.isArray(uiSet.visitEvaluations) ? uiSet.visitEvaluations : [];
+      const nextList = currentList.map((r: any) => r?.id === evaluationId ? { ...r, ...patch } : r);
+      const { error } = await client
+        .from('app_settings')
+        .update({ ui_settings: { ...uiSet, visitEvaluations: nextList }, updated_at: new Date().toISOString() })
+        .eq('id', existing.id);
+      return !error;
+    } catch (e) {
+      console.warn('DB.updateVisitEvaluationFields error:', e);
+      return false;
+    }
   },
 
   async saveSettings(salonId: string, settings: any) {
@@ -1505,6 +1561,9 @@ export const DB = {
         salonGallery: Array.isArray(settings.salonGallery)
           ? settings.salonGallery.map((g: any) => ({ ...g, salonId: validSalonId }))
           : (Array.isArray(existingUiSettings.salonGallery) ? existingUiSettings.salonGallery : []),
+        visitEvaluations: Array.isArray(settings.visitEvaluations)
+          ? settings.visitEvaluations.map((v: any) => ({ ...v, salonId: validSalonId }))
+          : (Array.isArray(existingUiSettings.visitEvaluations) ? existingUiSettings.visitEvaluations : []),
         hrSettings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null,
         hr_settings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null
       };

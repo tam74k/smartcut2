@@ -157,6 +157,29 @@ export interface StaffUnavailabilityEntry {
   reason?: string;
 }
 
+export interface VisitEvaluationAnswer {
+  questionId: number;
+  questionText: string;
+  score: number; // 1..5
+}
+
+export interface VisitEvaluationRecord {
+  id: string;
+  salonId: string;
+  branchId?: string;
+  bookingId?: string;
+  createdAt: string;
+  customerName?: string;
+  customerPhone?: string;
+  comment?: string;
+  answers: VisitEvaluationAnswer[];
+  overallScore: number;
+  category: 'ممتاز' | 'متوسط' | 'ضعيف';
+  referralClicked?: boolean;
+  followUpStatus?: 'جديد' | 'تم التواصل' | 'مغلق';
+  followUpNote?: string;
+}
+
 export interface SalonGalleryItem {
   id: string;
   salonId: string;
@@ -1151,6 +1174,7 @@ export interface AppSettings {
   idleLogoutMinutes?: number; // مدة الخمول بالدقائق قبل تسجيل الخروج التلقائي (0 = معطل)
   posItemOrderByBranch?: Record<string, string[]>; // ترتيب الخدمات والمنتجات المخصص في نقطة البيع لكل فرع على حدة
   salonGallery?: SalonGalleryItem[]; // معرض صور القصات والتسريحات والصبغات المعزول لكل صالون
+  visitEvaluations?: VisitEvaluationRecord[]; // سجل تقييمات الزيارات (Visit Evaluation) المعزول لكل صالون
   printAutomatically: boolean;
   // Network / Kiosk Thermal Printer Settings (إعدادات طابعة الانتظار بالشبكة)
   thermalPrinterIp?: string; // عنوان IP الخاص بالطابعة أو الجهاز المتصل بها في الشبكة

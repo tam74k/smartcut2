@@ -9,8 +9,10 @@ import {
 } from 'lucide-react';
 import { 
   AppSettings, Branch, ServiceItem, Employee, Booking, 
-  Category, ClientPortalAccount, BookingService, Client, SalonGalleryItem 
+  Category, ClientPortalAccount, BookingService, Client, SalonGalleryItem,
+  VisitEvaluationRecord
 } from '../types';
+import { VisitEvaluationFlow } from './VisitEvaluationFlow';
 import { EvolutionApiService } from '../services/evolutionApiService';
 import { SubscriptionService } from '../services/subscriptionService';
 import { DB, dbClientToApp, dbEmployeeToApp, dbServiceToApp, toCamel } from '../services/db';
@@ -913,6 +915,18 @@ export function ClientReservationPortal({
     }
   };
 
+  // Visit Evaluation Modal State & Local Evaluations Cache
+  const [visitEvalModalState, setVisitEvalModalState] = useState<{ isOpen: boolean; bookingId?: string }>({ isOpen: false });
+  const [localEvaluations, setLocalEvaluations] = useState<VisitEvaluationRecord[]>([]);
+
+  const allSalonEvaluations = useMemo(() => {
+    const fromSettings = effectiveSettings.visitEvaluations || settings.visitEvaluations || [];
+    const byId = new Map<string, VisitEvaluationRecord>();
+    fromSettings.forEach(ev => byId.set(ev.id, ev));
+    localEvaluations.forEach(ev => byId.set(ev.id, ev));
+    return Array.from(byId.values());
+  }, [effectiveSettings.visitEvaluations, settings.visitEvaluations, localEvaluations]);
+
   // Client's My Bookings List
   const myBookingsList = useMemo(() => {
     if (!currentClient) return [];
@@ -957,8 +971,18 @@ export function ClientReservationPortal({
             </div>
           </div>
 
-          {/* Right Header: User Profile / Login */}
+          {/* Right Header: Visit Evaluation + User Profile / Login */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setVisitEvalModalState({ isOpen: true })}
+              className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 shadow-sm"
+              title="قيّم زيارتك للصالون"
+            >
+              <Star size={14} className="fill-amber-400 text-amber-400" />
+              <span>قيّم زيارتك</span>
+            </button>
+
             {currentClient ? (
               <div className="flex items-center gap-2">
                 <button
@@ -1926,25 +1950,53 @@ export function ClientReservationPortal({
                     </div>
                   </div>
 
-                  {/* Cancel button if pending/confirmed (respects salon clientCancelMinHours and frees ALL reserved slots!) */}
-                  {(b.status === 'pending' || b.status === 'confirmed') && onCancelBooking && (() => {
-                    const cancelCheck = canClientCancelBooking(b);
-                    return cancelCheck.allowed ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (confirm('هل ترغب في إلغاء هذا الحجز؟ سيتم تفريغ الموعد للفني تلقائياً.')) {
-                            onCancelBooking(b.id);
-                          }
-                        }}
-                        className="text-[11px] text-rose-400 hover:text-rose-300 font-bold hover:underline cursor-pointer"
-                      >
-                        إلغاء الموعد
-                      </button>
-                    ) : cancelCheck.reason ? (
-                      <p className="text-[10px] text-slate-500 font-semibold">{cancelCheck.reason}</p>
-                    ) : null;
-                  })()}
+                  {/* Actions row: Visit Evaluation + Cancel */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    {(() => {
+                      const existingEval = allSalonEvaluations.find(ev => ev.bookingId === b.id);
+                      if (existingEval) {
+                        return (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                            <Star size={12} className="fill-amber-400 text-amber-400" />
+                            <span>تم تقييم الزيارة ({existingEval.overallScore.toFixed(1)}/5)</span>
+                          </span>
+                        );
+                      }
+                      if (b.status !== 'cancelled') {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setVisitEvalModalState({ isOpen: true, bookingId: b.id })}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-black px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 shadow-sm cursor-pointer transition-all"
+                          >
+                            <Star size={12} className="fill-slate-950 text-slate-950" />
+                            <span>قيّم هذه الزيارة</span>
+                          </button>
+                        );
+                      }
+                      return <span />;
+                    })()}
+
+                    {/* Cancel button if pending/confirmed (respects salon clientCancelMinHours and frees ALL reserved slots!) */}
+                    {(b.status === 'pending' || b.status === 'confirmed') && onCancelBooking && (() => {
+                      const cancelCheck = canClientCancelBooking(b);
+                      return cancelCheck.allowed ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm('هل ترغب في إلغاء هذا الحجز؟ سيتم تفريغ الموعد للفني تلقائياً.')) {
+                              onCancelBooking(b.id);
+                            }
+                          }}
+                          className="text-[11px] text-rose-400 hover:text-rose-300 font-bold hover:underline cursor-pointer"
+                        >
+                          إلغاء الموعد
+                        </button>
+                      ) : cancelCheck.reason ? (
+                        <p className="text-[10px] text-slate-500 font-semibold">{cancelCheck.reason}</p>
+                      ) : null;
+                    })()}
+                  </div>
                 </div>
               ))}
             </div>
@@ -2003,6 +2055,26 @@ export function ClientReservationPortal({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* 6. VISIT EVALUATION FULL-SCREEN OVERLAY (Exact Visit Evaluation Flow) */}
+      {visitEvalModalState.isOpen && (
+        <div className="fixed inset-0 z-50 bg-black overflow-y-auto">
+          <VisitEvaluationFlow
+            salonId={salonInfo.id || effectiveSettings.salonId || settings.salonId || ''}
+            branchId={selectedBranchId}
+            salonName={salonInfo.name || effectiveSettings.salonName || settings.salonName || 'الصالون'}
+            salonAddress={activeBranch?.address || salonInfo.address || effectiveSettings.address || settings.address || ''}
+            salonPhone={activeBranch?.phone || salonInfo.phone || effectiveSettings.phone || settings.phone || ''}
+            salonLogoUrl={salonInfo.logoUrl || effectiveSettings.logoUrl || settings.logoUrl || platformLogoUrl || ''}
+            bookingId={visitEvalModalState.bookingId}
+            initialCustomerName={currentClient?.name || ''}
+            initialCustomerPhone={currentClient?.phone || ''}
+            onClose={() => setVisitEvalModalState({ isOpen: false })}
+            onEvaluationSaved={(rec) => {
+              setLocalEvaluations(prev => [rec, ...prev.filter(x => x.id !== rec.id)]);
+            }}
+          />
         </div>
       )}
     </div>
