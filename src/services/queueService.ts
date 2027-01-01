@@ -336,15 +336,28 @@ export const QueueService = {
         } catch {}
       }
 
-      // تزامن سحابي فوري مع Supabase
+      // تزامن سحابي فوري مع Supabase (مع تصفية الأعمدة الصالحة فقط لمنع خطأ 400 schema cache)
       try {
         const client = SupabaseService.getClient();
         if (client) {
-          const snake: any = toSnake(ticket);
+          const VALID_QUEUE_COLS = new Set([
+            'id', 'salon_id', 'branch_id', 'queue_number', 'client_id', 'client_name',
+            'phone', 'status', 'source', 'assigned_employee_id', 'assigned_employee_name',
+            'held_invoice_id', 'check_in_time', 'called_at', 'completed_at', 'shift_date',
+            'created_at', 'ticket_number', 'client_phone', 'service_id', 'employee_id',
+            'booking_id', 'served_at'
+          ]);
+          const rawSnake: any = toSnake(ticket);
           if (ticket.salonId) {
-            snake.salon_id = toSalonUUID(ticket.salonId) || ticket.salonId;
+            rawSnake.salon_id = toSalonUUID(ticket.salonId) || ticket.salonId;
           }
-          await client.from('queue_tickets').upsert(snake, { onConflict: 'id' });
+          const cleanPayload: Record<string, any> = {};
+          Object.keys(rawSnake).forEach(k => {
+            if (VALID_QUEUE_COLS.has(k) && rawSnake[k] !== undefined) {
+              cleanPayload[k] = rawSnake[k];
+            }
+          });
+          await client.from('queue_tickets').upsert(cleanPayload, { onConflict: 'id' });
         }
       } catch (err) {
         console.warn('Cloud save ticket error:', err);

@@ -1171,7 +1171,6 @@ export const DB = {
         email: u.email || null,
         employee_id: u.employeeId || null,
         password_hash: securePassword,
-        password: securePassword,
         name: u.name || cleanUsername,
         role: normalizedRole,
         custom_role_id: u.customRoleId || null,
@@ -3183,7 +3182,6 @@ export const DB = {
         email: e.email || null, 
         avatar_url: e.avatarUrl || null,
         national_id: e.nationalId || (e as any).national_id || null,
-        id_card_image_url: e.idCardImageUrl || (e as any).id_card_image_url || null,
         notes: JSON.stringify({
           notes: rawNotesText,
           idCardImageUrl: e.idCardImageUrl || (e as any).id_card_image_url || '',
