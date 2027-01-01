@@ -6062,11 +6062,14 @@ export const DB = {
         return { transactions, custodies };
       }
       case 'barber_portal': {
-        const [bookings, invoices] = await Promise.all([
+        const [bookings, invoices, clients, fingerprintLogs, tips] = await Promise.all([
           DB.fetchAll<any>('bookings', undefined, validSalonId),
-          DB.fetchAll<any>('invoices', undefined, validSalonId)
+          DB.fetchAll<any>('invoices', undefined, validSalonId),
+          DB.fetchAll<any>('clients', undefined, validSalonId),
+          DB.fetchAll<any>('fingerprint_logs', undefined, validSalonId),
+          DB.fetchAll<any>('tips', undefined, validSalonId)
         ]);
-        return { bookings, invoices };
+        return { bookings, invoices, clients, fingerprintLogs, tips };
       }
       case 'bookings': {
         const bookings = await DB.fetchAll<any>('bookings', undefined, validSalonId);

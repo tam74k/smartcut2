@@ -1,18 +1,28 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  Scissors, Calendar, Clock, DollarSign, Award, CheckCircle2, 
-  AlertTriangle, XCircle, TrendingUp, User, Phone, Check, X, 
-  RefreshCw, LogOut, ChevronDown, Sparkles, Wallet, PieChart, 
-  BarChart3, Activity, Percent, ArrowUpRight, ArrowDownRight, 
-  FileText, ShieldCheck, HelpCircle, EyeOff, UserCheck, UserX, 
-  Briefcase, Coffee, AlertCircle, Copy, MessageCircle, Building2,
-  Target, Lock, Link2, Banknote, Shield
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import {
+  Scissors, Calendar, Clock, DollarSign, Award, CheckCircle2,
+  User, Check, X, RefreshCw, LogOut, Sparkles, Wallet,
+  Activity, ArrowUpRight, ArrowDownRight, EyeOff, UserCheck,
+  UserX, Briefcase, Coffee, Building2, Target, Lock,
+  Banknote, Shield, Plus, Search, AlertTriangle, ZoomIn,
+  Bell, Ticket, Image as ImageIcon, FileText
 } from 'lucide-react';
-import { 
-  Booking, Invoice, Employee, AppSettings, Branch, AppUser, 
-  EmployeeFinancialRecord, EmployeeLeaveRecord 
+import {
+  Booking, Invoice, Employee, AppSettings, Branch, AppUser,
+  EmployeeFinancialRecord, Client, ServiceItem, FingerprintLog,
+  TipRecord, BookingService
 } from '../types';
-import { AuthService } from '../services/auth';
+import { calculateEmployeeCommission, getCommissionModelLabel } from '../utils/commissionHelper';
+import { calculateEmployeeTargetCommission } from '../utils/targetCalculationHelper';
+import { getFingerprintProcessedDate } from '../services/db';
+import { getTodayLocalDateStr } from '../utils/timezone';
+
+export interface BarberExtraServiceInput {
+  serviceId: string;
+  serviceName: string;
+  price: number;
+  durationMinutes?: number;
+}
 
 interface BarberPortalScreenProps {
   settings: AppSettings;
@@ -22,11 +32,79 @@ interface BarberPortalScreenProps {
   invoices: Invoice[];
   branches: Branch[];
   activeBranchId: string;
-  onCompleteBooking?: (bookingId: string) => void;
+  clients?: Client[];
+  services?: ServiceItem[];
+  fingerprintLogs?: FingerprintLog[];
+  tips?: TipRecord[];
+  onCompleteBooking?: (bookingId: string, extraServices?: BarberExtraServiceInput[]) => Promise<void> | void;
+  onRefreshData?: () => Promise<void> | void;
   onLogout?: () => void;
 }
 
-type BarberPeriod = 'today' | 'yesterday' | 'this_week' | 'this_month' | 'last_month' | 'custom';
+type BarberTab = 'bookings' | 'earnings' | 'attendance';
+type BookingTimeScope = 'today' | 'upcoming' | 'past';
+type DatePreset = 'this_month' | 'today' | 'last_month' | 'custom';
+
+function getMonthBounds(offsetMonths = 0): { start: string; end: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + offsetMonths;
+  const first = new Date(y, m, 1);
+  const last = new Date(y, m + 1, 0);
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { start: fmt(first), end: fmt(last) };
+}
+
+function extractTimeHHMM(ts?: string): string | null {
+  if (!ts) return null;
+  if (ts.includes('T')) {
+    const part = ts.split('T')[1];
+    return part ? part.slice(0, 5) : null;
+  }
+  if (ts.includes(' ')) {
+    const part = ts.split(' ')[1];
+    return part ? part.slice(0, 5) : null;
+  }
+  if (/^\d{2}:\d{2}/.test(ts)) return ts.slice(0, 5);
+  return null;
+}
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  if (isNaN(h) || isNaN(m)) return 0;
+  return h * 60 + m;
+}
+
+function formatShavingMethod(method?: string): string {
+  switch (method) {
+    case 'machine': return 'ماكينة فقط (بدون موس)';
+    case 'blade': return 'موس / شفرة';
+    case 'scissors_only': return 'مقص فقط (بدون ماكينة)';
+    case 'both': return 'ماكينة وموس معاً';
+    default: return '';
+  }
+}
+
+function formatSugarLevel(level?: string): string {
+  switch (level) {
+    case 'none': return 'سادة (بدون سكر)';
+    case 'half': return 'سكر خفيف';
+    case 'one_spoon': return 'سكر مظبوط';
+    case 'two_spoons': return 'سكر وسط';
+    case 'extra': return 'سكر زيادة';
+    default: return '';
+  }
+}
+
+function formatWaterTemp(temp?: string): string {
+  switch (temp) {
+    case 'cold': return 'ماء بارد';
+    case 'room': return 'ماء بدرجة الغرفة';
+    case 'none': return 'بدون ماء';
+    default: return '';
+  }
+}
 
 export function BarberPortalScreen({
   settings,
@@ -36,55 +114,74 @@ export function BarberPortalScreen({
   invoices,
   branches,
   activeBranchId,
+  clients = [],
+  services = [],
+  fingerprintLogs = [],
+  tips = [],
   onCompleteBooking,
+  onRefreshData,
   onLogout
 }: BarberPortalScreenProps) {
-  const [activeTab, setActiveTab] = useState<'bookings' | 'services' | 'attendance' | 'financials'>('bookings');
-  const [period, setPeriod] = useState<BarberPeriod>('today');
-  const [customStartDate, setCustomStartDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [bookingFilter, setBookingFilter] = useState<'all' | 'pending' | 'confirmed' | 'completed'>('all');
-  const [selectedAdvance, setSelectedAdvance] = useState<EmployeeFinancialRecord | null>(null);
-  const [completingBookingId, setCompletingBookingId] = useState<string | null>(null);
-  const [showCopyFeedback, setShowCopyFeedback] = useState(false);
+  const todayStr = getTodayLocalDateStr();
+  const initialMonth = useMemo(() => getMonthBounds(0), []);
 
-  // 1. Identify the logged in Employee (STRICT ISOLATION - NO DATA MIXING)
+  // 3 Clean Mobile Bottom Tabs (Bookings is priority #1 default)
+  const [activeTab, setActiveTab] = useState<BarberTab>('bookings');
+  const [bookingScope, setBookingScope] = useState<BookingTimeScope>('today');
+
+  // Shared Date Range for Earnings, Advances, Tips & Attendance (defaults to 1st..last day of current month)
+  const [datePreset, setDatePreset] = useState<DatePreset>('this_month');
+  const [startDate, setStartDate] = useState<string>(initialMonth.start);
+  const [endDate, setEndDate] = useState<string>(initialMonth.end);
+
+  // Interactive sheets/modals
+  const [selectedBookingDetail, setSelectedBookingDetail] = useState<Booking | null>(null);
+  const [zoomedPhotoUrl, setZoomedPhotoUrl] = useState<string | null>(null);
+  const [completingBooking, setCompletingBooking] = useState<Booking | null>(null);
+  const [extraServicesToAdd, setExtraServicesToAdd] = useState<BarberExtraServiceInput[]>([]);
+  const [extraServiceSearch, setExtraServiceSearch] = useState('');
+  const [isSubmittingComplete, setIsSubmittingComplete] = useState(false);
+  const [selectedAdvance, setSelectedAdvance] = useState<EmployeeFinancialRecord | null>(null);
+
+  // Auto-refresh & New Booking Visual Alert
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [newBookingToast, setNewBookingToast] = useState<string>('');
+  const prevTodayBookingIdsRef = useRef<Set<string> | null>(null);
+
+  const currency = settings.currency || 'EGP';
+  const activeBranch = branches.find(b => b.id === (currentUser.branchId || activeBranchId)) || branches[0];
+
+  // 1. STRICT EMPLOYEE ISOLATION (Match ONLY logged-in barber)
   const currentEmployee = useMemo(() => {
-    // 1. Direct match by employeeId (Primary & Most Accurate)
     if (currentUser.employeeId) {
       const found = employees.find(e => e.id === currentUser.employeeId);
       if (found) return found;
     }
-    // 2. Match by user ID link
     if (currentUser.id) {
       const foundByUserId = employees.find(e => e.userId === currentUser.id);
       if (foundByUserId) return foundByUserId;
     }
-    // 3. Match by unique username
     if (currentUser.username) {
       const cleanU = currentUser.username.trim().toLowerCase();
-      const foundByUser = employees.find(e => 
-        ((e as any).username && (e as any).username.trim().toLowerCase() === cleanU)
+      const foundByUser = employees.find(e =>
+        (e as any).username && String((e as any).username).trim().toLowerCase() === cleanU
       );
       if (foundByUser) return foundByUser;
     }
-    // 4. Match by exact trimmed name only
     if (currentUser.name && currentUser.name.trim()) {
       const cleanName = currentUser.name.trim().toLowerCase();
       const matchName = employees.find(e => e.name && e.name.trim().toLowerCase() === cleanName);
       if (matchName) return matchName;
     }
-
-    // 5. STRICT FALLBACK: Return an isolated empty employee profile so other employees' data is NEVER exposed!
     return {
       id: currentUser.employeeId || `isolated-${currentUser.id || 'unlinked'}`,
-      name: currentUser.name || 'فني الكوافير',
-      role: 'فني حلاقة ومصفف شعر',
+      name: currentUser.name || 'فني الصالون',
+      role: 'فني / كوافير',
       baseSalary: 0,
       commissionRate: 0,
       commissionModel: 'none',
       target: 0,
-      targetType: 'daily' as const,
+      targetType: 'none' as const,
       availableVacations: 0,
       fingerprintCode: '',
       financialRecords: [],
@@ -95,1170 +192,1602 @@ export function BarberPortalScreen({
     } as Employee;
   }, [currentUser, employees]);
 
-  const currency = settings.currency || 'SAR';
-  const activeBranch = branches.find(b => b.id === activeBranchId) || branches[0];
+  const isIsolatedEmpty = !currentEmployee?.id || currentEmployee.id.startsWith('isolated-');
 
-  // 2. Compute Active Date Range
-  const dateRange = useMemo(() => {
-    const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
+  // Apply Date Preset helper
+  const applyDatePreset = (preset: DatePreset) => {
+    setDatePreset(preset);
+    if (preset === 'this_month') {
+      const b = getMonthBounds(0);
+      setStartDate(b.start);
+      setEndDate(b.end);
+    } else if (preset === 'last_month') {
+      const b = getMonthBounds(-1);
+      setStartDate(b.start);
+      setEndDate(b.end);
+    } else if (preset === 'today') {
+      setStartDate(todayStr);
+      setEndDate(todayStr);
+    }
+  };
 
-    if (period === 'today') {
-      return { start: todayStr, end: todayStr, label: 'اليوم' };
+  // Manual Refresh
+  const handleManualRefresh = async () => {
+    if (!onRefreshData || isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await onRefreshData();
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 350);
     }
-    if (period === 'yesterday') {
-      const yest = new Date(today);
-      yest.setDate(yest.getDate() - 1);
-      const yestStr = yest.toISOString().split('T')[0];
-      return { start: yestStr, end: yestStr, label: 'أمس' };
-    }
-    if (period === 'this_week') {
-      const weekStart = new Date(today);
-      weekStart.setDate(today.getDate() - 6);
-      return { start: weekStart.toISOString().split('T')[0], end: todayStr, label: 'آخر 7 أيام' };
-    }
-    if (period === 'this_month') {
-      const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-      return { start: monthStart.toISOString().split('T')[0], end: todayStr, label: 'هذا الشهر' };
-    }
-    if (period === 'last_month') {
-      const prevMonthStart = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const prevMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0);
-      return { 
-        start: prevMonthStart.toISOString().split('T')[0], 
-        end: prevMonthEnd.toISOString().split('T')[0], 
-        label: 'الشهر الماضي' 
-      };
-    }
-    return { start: customStartDate, end: customEndDate, label: `من ${customStartDate} إلى ${customEndDate}` };
-  }, [period, customStartDate, customEndDate]);
+  };
 
-  // 3. Filter Bookings scheduled with this Technician (STRICT ISOLATION)
+  // Auto-Refresh every 30 seconds
+  useEffect(() => {
+    if (!onRefreshData) return;
+    const interval = setInterval(() => {
+      onRefreshData();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [onRefreshData]);
+
+  // 2. MY BOOKINGS (Scoped to this technician & branch)
   const myBookings = useMemo(() => {
-    if (!currentEmployee?.id || currentEmployee.id.startsWith('isolated-')) return [];
+    if (isIsolatedEmpty) return [];
+    const empNameLower = (currentEmployee.name || '').trim().toLowerCase();
     return bookings.filter(b => {
-      const hasMe = b.services?.some(s => 
+      if (activeBranch?.id && b.branchId && b.branchId !== activeBranch.id) return false;
+      const byService = b.services?.some(s =>
         (s.technicianId && s.technicianId === currentEmployee.id) ||
-        (!s.technicianId && s.technicianName && s.technicianName.trim().toLowerCase() === currentEmployee.name.trim().toLowerCase())
+        (!s.technicianId && s.technicianName && s.technicianName.trim().toLowerCase() === empNameLower)
       );
-      return hasMe;
+      const byBookingEmp = (b as any).employeeId === currentEmployee.id;
+      return Boolean(byService || byBookingEmp);
     });
-  }, [bookings, currentEmployee]);
+  }, [bookings, currentEmployee, isIsolatedEmpty, activeBranch?.id]);
 
-  const filteredBookings = useMemo(() => {
-    return myBookings.filter(b => {
-      const inDate = b.date >= dateRange.start && b.date <= dateRange.end;
-      if (!inDate) return false;
-      if (bookingFilter === 'all') return true;
-      return b.status === bookingFilter;
-    }).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  }, [myBookings, dateRange, bookingFilter]);
-
-  // Today's Bookings count
-  const todayStr = new Date().toISOString().split('T')[0];
-  const todayBookingsCount = useMemo(() => {
-    return myBookings.filter(b => b.date === todayStr).length;
+  const todayBookings = useMemo(() => {
+    return myBookings
+      .filter(b => b.date === todayStr)
+      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
   }, [myBookings, todayStr]);
 
-  // 4. Performed Services & Commissions (Calculated with CLIENT PRICE STRICTLY HIDDEN - STRICT ISOLATION)
-  const performedServices = useMemo(() => {
-    if (!currentEmployee?.id || currentEmployee.id.startsWith('isolated-')) return [];
-    const list: {
-      id: string;
-      invoiceId: string;
-      invoiceNumber?: string;
-      date: string;
-      time?: string;
-      serviceName: string;
-      commissionAmount: number;
-      clientName?: string;
-    }[] = [];
+  const upcomingBookings = useMemo(() => {
+    return myBookings
+      .filter(b => b.date > todayStr)
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  }, [myBookings, todayStr]);
 
-    invoices.forEach(inv => {
-      const invDate = inv.date?.split('T')[0] || inv.createdAt?.split('T')[0] || '';
-      if (invDate < dateRange.start || invDate > dateRange.end) return;
+  const pastBookings = useMemo(() => {
+    return myBookings
+      .filter(b => b.date < todayStr)
+      .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+  }, [myBookings, todayStr]);
 
-      inv.items?.forEach((item: any, idx: number) => {
-        const isMyService = (item.employeeId && item.employeeId === currentEmployee.id) || 
-                            (!item.employeeId && item.employeeName && item.employeeName.trim().toLowerCase() === currentEmployee.name.trim().toLowerCase()) ||
-                            (!item.employeeId && item.technicianName && item.technicianName.trim().toLowerCase() === currentEmployee.name.trim().toLowerCase());
+  const visibleBookings = bookingScope === 'today'
+    ? todayBookings
+    : bookingScope === 'upcoming'
+    ? upcomingBookings
+    : pastBookings;
 
-        if (isMyService) {
-          // Calculate commission for this item without exposing base item price
-          let comm = item.commission || 0;
-          if (!comm && currentEmployee.commissionRate && item.price) {
-            comm = Math.round((item.price * (item.quantity || 1) * currentEmployee.commissionRate) / 100);
-          }
-          list.push({
-            id: `${inv.id}-${idx}`,
-            invoiceId: inv.id,
-            invoiceNumber: inv.invoiceNumber || inv.id.slice(0, 6),
-            date: invDate,
-            time: inv.createdAt ? new Date(inv.createdAt).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : 'مساءً',
-            serviceName: item.serviceName || item.name || 'خدمة صالون',
-            commissionAmount: comm,
-            clientName: inv.clientName || 'عميل نقدي'
-          });
-        }
+  // Detect new booking arrival for today and show visual banner
+  useEffect(() => {
+    const currentIds = new Set(todayBookings.map(b => b.id));
+    if (prevTodayBookingIdsRef.current !== null) {
+      let addedCount = 0;
+      currentIds.forEach(id => {
+        if (!prevTodayBookingIdsRef.current!.has(id)) addedCount += 1;
       });
+      if (addedCount > 0) {
+        setNewBookingToast(addedCount === 1 ? 'وصل حجز جديد لك اليوم!' : `وصلت ${addedCount} حجوزات جديدة لك اليوم!`);
+        const timer = setTimeout(() => setNewBookingToast(''), 6000);
+        prevTodayBookingIdsRef.current = currentIds;
+        return () => clearTimeout(timer);
+      }
+    }
+    prevTodayBookingIdsRef.current = currentIds;
+  }, [todayBookings]);
+
+  // Match client record for a booking (to read preferences WITHOUT exposing phone)
+  const findClientForBooking = (b: Booking): Client | null => {
+    if (!clients || clients.length === 0) return null;
+    if ((b as any).clientId) {
+      const byId = clients.find(c => c.id === (b as any).clientId);
+      if (byId) return byId;
+    }
+    if (b.phone) {
+      const cleanPhone = b.phone.replace(/\D/g, '');
+      if (cleanPhone.length >= 6) {
+        const byPhone = clients.find(c => (c.phone || '').replace(/\D/g, '') === cleanPhone);
+        if (byPhone) return byPhone;
+      }
+    }
+    if (b.clientName) {
+      const cleanName = b.clientName.trim().toLowerCase();
+      return clients.find(c => (c.name || '').trim().toLowerCase() === cleanName) || null;
+    }
+    return null;
+  };
+
+  // Branch active services (for adding extra services when completing today's booking — prices strictly hidden!)
+  const branchSelectableServices = useMemo(() => {
+    return (services || []).filter(s => {
+      if (s.isActive === false) return false;
+      if (activeBranch?.id && s.branchId && s.branchId !== activeBranch.id) return false;
+      return true;
     });
+  }, [services, activeBranch?.id]);
 
-    return list.sort((a, b) => b.date.localeCompare(a.date));
-  }, [invoices, currentEmployee, dateRange]);
+  const filteredExtraServices = useMemo(() => {
+    const q = extraServiceSearch.trim().toLowerCase();
+    if (!q) return branchSelectableServices.slice(0, 20);
+    return branchSelectableServices.filter(s => (s.name || '').toLowerCase().includes(q)).slice(0, 25);
+  }, [branchSelectableServices, extraServiceSearch]);
 
-  // Total Commission Earned in selected period
-  const totalPeriodCommission = useMemo(() => {
-    return performedServices.reduce((sum, s) => sum + s.commissionAmount, 0);
-  }, [performedServices]);
+  // 3. REAL COMMISSIONS & TARGET (100% aligned with HRScreen.tsx & salon settings!)
+  const validNonCancelledInvoices = useMemo(() => {
+    return (invoices || []).filter(inv => {
+      const st = (inv.status || '').toLowerCase();
+      return st !== 'cancelled' && st !== 'canceled' && st !== 'refunded';
+    });
+  }, [invoices]);
 
-  // All-time Commission Earned (STRICT ISOLATION)
-  const allTimeCommissionEarned = useMemo(() => {
-    if (!currentEmployee?.id || currentEmployee.id.startsWith('isolated-')) return 0;
-    let sum = 0;
-    invoices.forEach(inv => {
-      inv.items?.forEach((item: any) => {
-        const isMyService = (item.employeeId && item.employeeId === currentEmployee.id) || 
-                            (!item.employeeId && item.employeeName && item.employeeName.trim().toLowerCase() === currentEmployee.name.trim().toLowerCase()) ||
-                            (!item.employeeId && item.technicianName && item.technicianName.trim().toLowerCase() === currentEmployee.name.trim().toLowerCase());
-        if (isMyService) {
-          let comm = item.commission || 0;
-          if (!comm && currentEmployee.commissionRate && item.price) {
-            comm = (item.price * (item.quantity || 1) * currentEmployee.commissionRate) / 100;
-          }
-          sum += comm;
-        }
+  // Real Target Calculation using exact HRScreen engine
+  const targetCalc = useMemo(() => {
+    if (isIsolatedEmpty) return null;
+    const isDailyTarget = currentEmployee.targetType === 'daily';
+    const targetRange = isDailyTarget
+      ? { start: todayStr, end: todayStr }
+      : { start: startDate, end: endDate };
+
+    return calculateEmployeeTargetCommission({
+      employee: currentEmployee,
+      settings,
+      invoices: validNonCancelledInvoices,
+      dateRange: targetRange,
+      isDaily: isDailyTarget
+    });
+  }, [currentEmployee, settings, validNonCancelledInvoices, startDate, endDate, todayStr, isIsolatedEmpty]);
+
+  // Real Commission Calculation (Exact HRScreen logic: per-day revenue for tiered_brackets + execution + referral + target)
+  const commissionSummary = useMemo(() => {
+    if (isIsolatedEmpty) {
+      return {
+        periodEarned: 0,
+        periodItemsCount: 0,
+        periodItems: [] as { id: string; date: string; time: string; serviceName: string; clientName: string; commissionAmount: number; isReferral?: boolean }[],
+        periodPaidOut: 0,
+        allTimeEarned: 0,
+        allTimePaidOut: 0,
+        remainingBalance: 0,
+        payoutHistory: [] as EmployeeFinancialRecord[]
+      };
+    }
+
+    const empNameLower = (currentEmployee.name || '').trim().toLowerCase();
+    const isFixedRateModel = !currentEmployee.commissionModel || currentEmployee.commissionModel === 'fixed_rate';
+
+    const computeForInvoices = (invList: Invoice[], collectItems: boolean) => {
+      // Group by date for accurate tiered_brackets & daily rules matching HRScreen
+      const byDate = new Map<string, Invoice[]>();
+      invList.forEach(inv => {
+        const d = (inv.date || inv.createdAt || '').split('T')[0];
+        if (!d) return;
+        const arr = byDate.get(d) || [];
+        arr.push(inv);
+        byDate.set(d, arr);
       });
-    });
-    return Math.round(sum);
-  }, [invoices, currentEmployee]);
 
-  // Commission Payouts (سجل صرف العمولات) from financial records
-  const commissionPayouts = useMemo(() => {
-    const records = currentEmployee.financialRecords || [];
-    return records.filter(r => r.type === 'commission').sort((a, b) => b.date.localeCompare(a.date));
-  }, [currentEmployee]);
+      let grandTotalCommission = 0;
+      const itemsList: { id: string; date: string; time: string; serviceName: string; clientName: string; commissionAmount: number; isReferral?: boolean }[] = [];
 
-  const totalCommissionPaid = useMemo(() => {
-    return commissionPayouts.reduce((sum, r) => sum + (r.amount || 0), 0);
-  }, [commissionPayouts]);
+      byDate.forEach((dayInvs, dateKey) => {
+        let dayWorkRevenue = 0;
+        let dayExecComm = 0;
+        let dayExemptComm = 0;
+        let dayRefComm = 0;
 
-  // Remaining Commission Balance (الرصيد المتبقي للصرف)
-  const remainingCommissionBalance = Math.max(0, allTimeCommissionEarned - totalCommissionPaid);
+        dayInvs.forEach(inv => {
+          const invTime = inv.createdAt
+            ? new Date(inv.createdAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+            : '';
 
-  // 5. Target Calculation (Daily or Monthly based on employee setting)
-  const targetInfo = useMemo(() => {
-    const isDaily = (currentEmployee.targetType || 'daily') === 'daily';
-    const targetAmount = currentEmployee.target || (isDaily ? 300 : 5000);
+          (inv.items || []).forEach((item: any, idx: number) => {
+            const isPerformer =
+              (item.employeeId && item.employeeId === currentEmployee.id) ||
+              (!item.employeeId && item.technicianName && item.technicianName.trim().toLowerCase() === empNameLower) ||
+              (!item.employeeId && item.employeeName && item.employeeName.trim().toLowerCase() === empNameLower);
 
-    let achievedAmount = 0;
-    if (isDaily) {
-      // Today's commission/sales achieved
-      achievedAmount = performedServices
-        .filter(s => s.date === todayStr)
-        .reduce((sum, s) => sum + s.commissionAmount, 0);
-    } else {
-      // Current month's achieved
-      const currentMonthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-      achievedAmount = invoices.reduce((sum, inv) => {
-        const invDate = inv.date?.split('T')[0] || '';
-        if (invDate >= currentMonthStart && invDate <= todayStr) {
-          inv.items?.forEach((item: any) => {
-            if (item.employeeId === currentEmployee.id || item.employeeName === currentEmployee.name) {
-              sum += item.commission || (item.price * (currentEmployee.commissionRate ?? 0)) / 100;
+            if (isPerformer) {
+              const qty = Number(item.quantity) || 1;
+              const price = Number(item.price) || 0;
+              const itemTotal = price * qty;
+              dayWorkRevenue += itemTotal;
+
+              const srv = (services || []).find(s => s.id === item.itemId || s.id === item.id || s.name === item.serviceName);
+              const isExempt = Boolean(item.isTargetExempt ?? srv?.isTargetExempt);
+
+              let itemComm = Number(item.employeeCommission ?? item.commissionAmount ?? item.commission ?? 0);
+              if (itemComm <= 0 && srv) {
+                const srvAmt = Number(srv.employeeCommissionAmount ?? srv.commissionAmount ?? 0);
+                const srvPct = Number(srv.employeeCommissionPercentage ?? srv.commissionRate ?? 0);
+                const rawBase = Number(srv.commissionableAmount ?? item.commissionableAmount ?? 0);
+                const commBase = rawBase > 0 ? (rawBase * qty) : itemTotal;
+                if (srvAmt > 0) itemComm = srvAmt * qty;
+                else if (srvPct > 0) itemComm = (srvPct / 100) * commBase;
+              }
+              if (itemComm <= 0 && isFixedRateModel && currentEmployee.commissionRate && Number(currentEmployee.commissionRate) > 0) {
+                const rawBase = Number(item.commissionableAmount ?? 0);
+                const commBase = rawBase > 0 ? (rawBase * qty) : itemTotal;
+                itemComm = (Number(currentEmployee.commissionRate) / 100) * commBase;
+              }
+
+              if (isExempt) dayExemptComm += itemComm;
+              else dayExecComm += itemComm;
+
+              if (collectItems) {
+                itemsList.push({
+                  id: `${inv.id}-${idx}`,
+                  date: dateKey,
+                  time: invTime,
+                  serviceName: item.serviceName || item.name || 'خدمة صالون',
+                  clientName: inv.clientName || 'عميل',
+                  commissionAmount: Math.round(itemComm * 100) / 100
+                });
+              }
+            }
+
+            const isReferral =
+              (item.referralEmployeeId && item.referralEmployeeId === currentEmployee.id) ||
+              (!item.referralEmployeeId && item.referralEmployeeName && item.referralEmployeeName.trim().toLowerCase() === empNameLower);
+
+            if (isReferral) {
+              const qty = Number(item.quantity) || 1;
+              let refComm = (item.referralCommissionAmount !== undefined && Number(item.referralCommissionAmount) > 0)
+                ? Number(item.referralCommissionAmount) * qty
+                : 0;
+              if (refComm <= 0) {
+                const srv = (services || []).find(s => s.id === item.itemId || s.id === item.id || s.name === item.serviceName);
+                if (srv && srv.referralCommissionAmount && Number(srv.referralCommissionAmount) > 0) {
+                  refComm = srv.referralCommissionType === 'percentage'
+                    ? (Number(srv.referralCommissionAmount) / 100) * (Number(item.price) || 0) * qty
+                    : Number(srv.referralCommissionAmount) * qty;
+                }
+              }
+              dayRefComm += refComm;
+              if (collectItems && refComm > 0) {
+                itemsList.push({
+                  id: `${inv.id}-ref-${idx}`,
+                  date: dateKey,
+                  time: invTime,
+                  serviceName: `إحالة: ${item.serviceName || item.name || 'خدمة'}`,
+                  clientName: inv.clientName || 'عميل',
+                  commissionAmount: Math.round(refComm * 100) / 100,
+                  isReferral: true
+                });
+              }
             }
           });
+        });
+
+        let modelCommission = 0;
+        if (dayWorkRevenue > 0) {
+          if (currentEmployee.commissionModel === 'none') {
+            modelCommission = 0;
+          } else if (currentEmployee.commissionModel === 'tiered_brackets' && currentEmployee.commissionTiers && currentEmployee.commissionTiers.length > 0) {
+            modelCommission = calculateEmployeeCommission(currentEmployee, dayWorkRevenue);
+          } else if (currentEmployee.commissionModel === 'target_based' || (currentEmployee as any).commissionModel === 'target') {
+            modelCommission = 0;
+          } else if (currentEmployee.commissionRate && Number(currentEmployee.commissionRate) > 0) {
+            modelCommission = dayWorkRevenue * (Number(currentEmployee.commissionRate) / 100);
+          }
         }
-        return sum;
-      }, 0);
-    }
 
-    const percentage = targetAmount > 0 ? Math.min(100, Math.round((achievedAmount / targetAmount) * 100)) : 0;
-    const remaining = Math.max(0, targetAmount - achievedAmount);
+        const totalExec = dayExecComm + dayExemptComm;
+        let dayTotal = currentEmployee.allowDualCommission
+          ? (totalExec + modelCommission + dayRefComm)
+          : Math.max(totalExec + dayRefComm, modelCommission + dayRefComm);
 
-    return {
-      isDaily,
-      targetAmount,
-      achievedAmount: Math.round(achievedAmount),
-      percentage,
-      remaining: Math.round(remaining)
+        // Add direct manual commission records for this day if any
+        const directRecs = (currentEmployee.financialRecords || []).filter(
+          r => r.date?.startsWith(dateKey) && (r.type === 'commission' || r.type === 'referral_commission')
+        );
+        directRecs.forEach(r => {
+          dayTotal += Number(r.amount) || 0;
+        });
+
+        grandTotalCommission += dayTotal;
+      });
+
+      return { total: Math.round(grandTotalCommission * 100) / 100, items: itemsList.sort((a, b) => b.date.localeCompare(a.date)) };
     };
-  }, [currentEmployee, performedServices, invoices, todayStr]);
 
-  // 6. Attendance & Timesheet Metrics
-  const attendanceStats = useMemo(() => {
-    const daysInPeriod = Math.max(1, Math.round((new Date(dateRange.end).getTime() - new Date(dateRange.start).getTime()) / (1000 * 3600 * 24)) + 1);
-    
-    const baseCheckIn = currentEmployee.checkInTime || '09:00';
-    const baseCheckOut = currentEmployee.checkOutTime || '21:00';
-
-    const leaves = currentEmployee.leaveRecords || [];
-    let paidLeaveDays = 0;
-    let unpaidLeaveDays = 0;
-    leaves.forEach(l => {
-      if (l.type === 'paid') paidLeaveDays += 1;
-      else if (l.type === 'unpaid') unpaidLeaveDays += 1;
+    const periodInvoices = validNonCancelledInvoices.filter(inv => {
+      const d = (inv.date || inv.createdAt || '').split('T')[0];
+      return d >= startDate && d <= endDate;
     });
 
-    const penalties = currentEmployee.financialRecords?.filter(r => r.type === 'penalty_days') || [];
-    const absentDays = penalties.reduce((acc, p) => acc + (p.days || 0), 0);
-    const lateDays = 0;
-    const regularDays = Math.max(0, daysInPeriod - lateDays - absentDays - paidLeaveDays - unpaidLeaveDays);
-    const totalDelayMinutes = 0;
+    const periodRes = computeForInvoices(periodInvoices, true);
+    const allTimeRes = computeForInvoices(validNonCancelledInvoices, false);
+
+    // Add target commission if employee is target-based (matching HRScreen)
+    const periodTargetBonus = (targetCalc && currentEmployee.commissionModel !== 'tiered_brackets' && targetCalc.targetType !== 'none')
+      ? (Number(targetCalc.commissionAmount) || 0)
+      : 0;
+
+    const allPayouts = (currentEmployee.financialRecords || [])
+      .filter(r => r.type === 'commission_payout' || r.type === 'commission')
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    const payoutHistory = allPayouts.filter(r => r.type === 'commission_payout' && r.date >= startDate && r.date <= endDate);
+    const periodPaidOut = payoutHistory.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const allTimePaidOut = allPayouts
+      .filter(r => r.type === 'commission_payout')
+      .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
+    const periodEarned = Math.round((periodRes.total + periodTargetBonus) * 100) / 100;
+    const allTimeEarned = Math.round((allTimeRes.total + periodTargetBonus) * 100) / 100;
 
     return {
-      daysInPeriod,
-      regularDays,
-      lateDays,
-      absentDays,
-      paidLeaveDays,
-      unpaidLeaveDays,
-      totalDelayMinutes,
-      baseCheckIn,
-      baseCheckOut
+      periodEarned,
+      periodItemsCount: periodRes.items.length,
+      periodItems: periodRes.items,
+      periodPaidOut: Math.round(periodPaidOut * 100) / 100,
+      allTimeEarned,
+      allTimePaidOut: Math.round(allTimePaidOut * 100) / 100,
+      remainingBalance: Math.max(0, Math.round((allTimeEarned - allTimePaidOut) * 100) / 100),
+      payoutHistory
     };
-  }, [currentEmployee, dateRange]);
+  }, [isIsolatedEmpty, currentEmployee, validNonCancelledInvoices, services, startDate, endDate, targetCalc]);
 
-  // 7. Financials: Advances (السلف), Deductions (الخصومات), Rewards (المكافآت)
-  const financialRecordsFiltered = useMemo(() => {
-    const records = currentEmployee.financialRecords || [];
-    return records.filter(r => {
-      return r.date >= dateRange.start && r.date <= dateRange.end;
-    }).sort((a, b) => b.date.localeCompare(a.date));
-  }, [currentEmployee, dateRange]);
+  // 4. ADVANCES, BONUSES, DEDUCTIONS (Default 1st..last day of current month, excluding salary payouts from advances)
+  const financialPeriodData = useMemo(() => {
+    const records = (currentEmployee.financialRecords || []).filter(
+      r => r.date && r.date >= startDate && r.date <= endDate
+    ).sort((a, b) => b.date.localeCompare(a.date));
 
-  const advancesList = useMemo(() => {
-    return financialRecordsFiltered.filter(r => r.type === 'advance');
-  }, [financialRecordsFiltered]);
+    const advances = records.filter(r => {
+      if (r.type !== 'advance') return false;
+      const isSalary = r.id?.startsWith('FIN-SAL-') || r.note?.includes('مسير رواتب') || r.note?.includes('تم استلام صافي الراتب');
+      return !isSalary;
+    });
+    const bonuses = records.filter(r => r.type === 'bonus');
+    const deductions = records.filter(r => r.type === 'penalty_cash' || r.type === 'penalty_days');
 
-  const totalAdvances = useMemo(() => {
-    return advancesList.reduce((sum, r) => sum + (r.amount || 0), 0);
-  }, [advancesList]);
+    const baseDailyRate = currentEmployee.salaryPeriod === 'daily'
+      ? (Number(currentEmployee.baseSalary) || 0)
+      : ((Number(currentEmployee.baseSalary) || 0) / 30);
 
-  const deductionsList = useMemo(() => {
-    return financialRecordsFiltered.filter(r => r.type === 'penalty_cash' || r.type === 'penalty_days');
-  }, [financialRecordsFiltered]);
+    return {
+      advances,
+      totalAdvances: Math.round(advances.reduce((s, r) => s + (Number(r.amount) || 0), 0) * 100) / 100,
+      bonuses,
+      totalBonuses: Math.round(bonuses.reduce((s, r) => s + (Number(r.amount) || 0), 0) * 100) / 100,
+      deductions,
+      totalDeductions: Math.round(deductions.reduce((s, r) => s + (Number(r.amount) || ((Number(r.days) || 0) * baseDailyRate)), 0) * 100) / 100
+    };
+  }, [currentEmployee, startDate, endDate]);
 
-  const totalDeductions = useMemo(() => {
-    return deductionsList.reduce((sum, r) => sum + (r.amount || ((r.days || 0) * (currentEmployee.baseSalary / 30))), 0);
-  }, [deductionsList, currentEmployee]);
+  // 5. PAID-OUT TIPS ONLY (Requirement #4: NEVER mention or show pending/unpaid tips!)
+  const paidOutTipsList = useMemo(() => {
+    if (isIsolatedEmpty || !tips || tips.length === 0) return [];
+    const empNameLower = (currentEmployee.name || '').trim().toLowerCase();
+    return tips
+      .filter(t => {
+        if (t.status !== 'paid_out') return false;
+        const matchEmp =
+          (t.employeeId && t.employeeId === currentEmployee.id) ||
+          (!t.employeeId && t.employeeName && t.employeeName.trim().toLowerCase() === empNameLower);
+        if (!matchEmp) return false;
+        const tipDate = (t.paidOutAt || t.date || '').split('T')[0];
+        return tipDate >= startDate && tipDate <= endDate;
+      })
+      .sort((a, b) => (b.paidOutAt || b.date || '').localeCompare(a.paidOutAt || a.date || ''));
+  }, [tips, currentEmployee, isIsolatedEmpty, startDate, endDate]);
 
-  const bonusesList = useMemo(() => {
-    return financialRecordsFiltered.filter(r => r.type === 'bonus');
-  }, [financialRecordsFiltered]);
+  const totalPaidOutTips = useMemo(() => {
+    return Math.round(paidOutTipsList.reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100) / 100;
+  }, [paidOutTipsList]);
 
-  const totalBonuses = useMemo(() => {
-    return bonusesList.reduce((sum, r) => sum + (r.amount || 0), 0);
-  }, [bonusesList]);
-
-  // Copy portal link helper
-  const handleCopyLink = () => {
-    const url = `${window.location.origin}/barber`;
-    navigator.clipboard?.writeText(url);
-    setShowCopyFeedback(true);
-    setTimeout(() => setShowCopyFeedback(false), 2500);
-  };
-
-  // Complete Booking Action
-  const handleConfirmComplete = (bookingId: string) => {
-    if (onCompleteBooking) {
-      onCompleteBooking(bookingId);
+  // 6. REAL ATTENDANCE & TIMESHEET (from actual fingerprintLogs + leaveRecords + weeklyOffDays)
+  const attendanceData = useMemo(() => {
+    if (isIsolatedEmpty) {
+      return {
+        rows: [] as { date: string; checkIn: string | null; checkOut: string | null; status: 'present' | 'late' | 'leave' | 'off' | 'absent'; statusLabel: string; delayMinutes: number }[],
+        presentDays: 0,
+        lateDays: 0,
+        totalDelayMinutes: 0,
+        leaveDays: 0,
+        absentDays: 0
+      };
     }
-    setCompletingBookingId(null);
+
+    const empNameLower = (currentEmployee.name || '').trim().toLowerCase();
+    const empFpCode = (currentEmployee.fingerprintCode || '').trim().toLowerCase();
+    const shiftStartMin = hhmmToMinutes(currentEmployee.checkInTime || '09:00');
+    const graceMin = Number(settings.hrSettings?.gracePeriodMinutes ?? 15);
+    const weeklyOffs = currentEmployee.weeklyOffDays || [];
+
+    const isMyLog = (l: FingerprintLog) => {
+      if (l.employeeId && l.employeeId === currentEmployee.id) return true;
+      if (empFpCode && l.fingerprintCode && l.fingerprintCode.trim().toLowerCase() === empFpCode) return true;
+      if (l.employeeName && l.employeeName.trim().toLowerCase() === empNameLower) return true;
+      return false;
+    };
+
+    const myLogs = (fingerprintLogs || []).filter(isMyLog);
+    const rows: { date: string; checkIn: string | null; checkOut: string | null; status: 'present' | 'late' | 'leave' | 'off' | 'absent'; statusLabel: string; delayMinutes: number }[] = [];
+
+    // Iterate from startDate up to min(endDate, todayStr)
+    const effectiveEnd = endDate > todayStr ? todayStr : endDate;
+    const startObj = new Date(`${startDate}T00:00:00`);
+    const endObj = new Date(`${effectiveEnd}T00:00:00`);
+
+    let presentDays = 0;
+    let lateDays = 0;
+    let totalDelayMinutes = 0;
+    let leaveDays = 0;
+    let absentDays = 0;
+
+    if (!isNaN(startObj.getTime()) && !isNaN(endObj.getTime()) && startObj <= endObj) {
+      const cursor = new Date(startObj);
+      let safety = 0;
+      while (cursor <= endObj && safety < 95) {
+        safety++;
+        const dStr = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+        const dayOfWeek = cursor.getDay();
+
+        const dayLogs = myLogs
+          .filter(l => {
+            const pDate = getFingerprintProcessedDate(l);
+            return pDate === dStr || (l.timestamp && l.timestamp.startsWith(dStr));
+          })
+          .sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
+
+        const leaveRec = (currentEmployee.leaveRecords || []).find(lv => {
+          const from = lv.startDate || lv.date;
+          const to = lv.endDate || lv.date;
+          return from && to && dStr >= from && dStr <= to;
+        });
+
+        let checkIn: string | null = null;
+        let checkOut: string | null = null;
+        if (dayLogs.length > 0) {
+          const inLog = dayLogs.find(l => (l.type || '').toLowerCase().includes('in')) || dayLogs[0];
+          const outLog = [...dayLogs].reverse().find(l => (l.type || '').toLowerCase().includes('out')) || (dayLogs.length > 1 ? dayLogs[dayLogs.length - 1] : null);
+          checkIn = extractTimeHHMM(inLog?.timestamp);
+          checkOut = outLog && outLog !== inLog ? extractTimeHHMM(outLog.timestamp) : null;
+        }
+
+        let status: 'present' | 'late' | 'leave' | 'off' | 'absent' = 'absent';
+        let statusLabel = 'غياب';
+        let delayMinutes = 0;
+
+        if (checkIn) {
+          const inMin = hhmmToMinutes(checkIn);
+          const rawDelay = Math.max(0, inMin - shiftStartMin);
+          if (rawDelay > graceMin) {
+            status = 'late';
+            delayMinutes = rawDelay;
+            statusLabel = `تأخير ${rawDelay} د`;
+            lateDays++;
+            presentDays++;
+            totalDelayMinutes += rawDelay;
+          } else {
+            status = 'present';
+            statusLabel = 'حضور منتظم';
+            presentDays++;
+          }
+          if (leaveRec) {
+            if (leaveRec.type === 'quarter_day') statusLabel = 'إجازة ربع يوم';
+            else if (leaveRec.type === 'half_day') statusLabel = 'إجازة نصف يوم';
+          }
+        } else if (leaveRec) {
+          status = 'leave';
+          leaveDays++;
+          statusLabel =
+            leaveRec.type === 'quarter_day' ? 'إجازة ربع يوم' :
+            leaveRec.type === 'half_day' ? 'إجازة نصف يوم' :
+            leaveRec.type === 'paid' ? 'إجازة براتب' : 'إجازة بدون راتب';
+        } else if (weeklyOffs.includes(dayOfWeek)) {
+          status = 'off';
+          statusLabel = 'إجازة أسبوعية';
+        } else {
+          status = 'absent';
+          statusLabel = 'غياب';
+          absentDays++;
+        }
+
+        rows.push({ date: dStr, checkIn, checkOut, status, statusLabel, delayMinutes });
+        cursor.setDate(cursor.getDate() + 1);
+      }
+    }
+
+    return {
+      rows: rows.reverse(), // Latest day on top
+      presentDays,
+      lateDays,
+      totalDelayMinutes,
+      leaveDays,
+      absentDays
+    };
+  }, [isIsolatedEmpty, currentEmployee, fingerprintLogs, settings.hrSettings?.gracePeriodMinutes, startDate, endDate, todayStr]);
+
+  // Complete Today's Booking + Open Held Invoice
+  const handleConfirmCompleteBooking = async () => {
+    if (!completingBooking || !onCompleteBooking || isSubmittingComplete) return;
+    setIsSubmittingComplete(true);
+    try {
+      await onCompleteBooking(completingBooking.id, extraServicesToAdd);
+      setCompletingBooking(null);
+      setExtraServicesToAdd([]);
+      setExtraServiceSearch('');
+      setSelectedBookingDetail(null);
+    } finally {
+      setIsSubmittingComplete(false);
+    }
   };
+
+  const toggleExtraService = (srv: ServiceItem) => {
+    setExtraServicesToAdd(prev => {
+      const exists = prev.some(x => x.serviceId === srv.id);
+      if (exists) return prev.filter(x => x.serviceId !== srv.id);
+      return [...prev, { serviceId: srv.id, serviceName: srv.name, price: srv.price, durationMinutes: srv.durationMinutes || 30 }];
+    });
+  };
+
+  // Helper to render Booking Status Badge
+  const renderBookingStatusBadge = (status: Booking['status']) => {
+    if (status === 'completed') {
+      return (
+        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+          <CheckCircle2 size={10} />
+          <span>منفذ</span>
+        </span>
+      );
+    }
+    if (status === 'confirmed') {
+      return (
+        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 flex items-center gap-1">
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+          <span>مؤكد</span>
+        </span>
+      );
+    }
+    if (status === 'cancelled') {
+      return (
+        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30">
+          ملغي
+        </span>
+      );
+    }
+    return (
+      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+        <Clock size={10} />
+        <span>انتظار</span>
+      </span>
+    );
+  };
+
+  const detailClient = selectedBookingDetail ? findClientForBooking(selectedBookingDetail) : null;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans pb-20 select-none" dir="rtl">
-      {/* 1. TOP EXECUTIVE BARBER HEADER */}
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 shadow-xl">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          {/* Staff Info */}
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-emerald-500 flex items-center justify-center text-white font-black text-lg shadow-lg shadow-indigo-600/30 ring-2 ring-indigo-500/30">
-              {currentEmployee.name ? currentEmployee.name.charAt(0) : <Scissors size={20} className="text-white" />}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-black text-white leading-tight">
+    /* Outer Mobile-Only Viewport Shell (always renders like a native mobile app even on Desktop/Tablet) */
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex justify-center select-none" dir="rtl">
+      <div className="w-full max-w-[430px] min-h-screen bg-slate-950 sm:border-x sm:border-slate-800/80 sm:shadow-2xl flex flex-col relative pb-20">
+
+        {/* 1. COMPACT MOBILE APP HEADER */}
+        <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3.5 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-emerald-500 flex items-center justify-center text-white font-black text-base shadow-lg shadow-indigo-600/30 shrink-0">
+                {currentEmployee.name ? currentEmployee.name.charAt(0) : <Scissors size={18} />}
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-sm font-black text-white truncate leading-tight">
                   {currentEmployee.name}
                 </h1>
-                <span className="bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <Scissors size={10} />
-                  <span>فني كوافير VIP</span>
-                </span>
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-bold mt-0.5 truncate">
+                  <span className="truncate">{settings.salonName || 'الصالون'}</span>
+                  <span>•</span>
+                  <span className="text-emerald-400 flex items-center gap-0.5 shrink-0">
+                    <Building2 size={10} />
+                    <span>{activeBranch?.name || 'الفرع'}</span>
+                  </span>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-400 font-medium flex items-center gap-1.5 mt-0.5">
-                <span>{settings.salonName || 'صالون العناية'}</span>
-                <span>•</span>
-                <span className="text-emerald-400 font-bold">{activeBranch?.name || 'الفرع الرئيسي'}</span>
-              </p>
-            </div>
-          </div>
-
-          {/* Right Controls: Share Link, Branch & Logout */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleCopyLink}
-              className="hidden sm:flex items-center gap-1 bg-slate-800 hover:bg-slate-700 text-indigo-300 px-2.5 py-1.5 rounded-xl border border-slate-700 text-xs font-bold transition-all cursor-pointer"
-              title="نسخ رابط صفحة الفني المباشر"
-            >
-              {showCopyFeedback ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-              <span>{showCopyFeedback ? 'تم النسخ!' : <span className="flex items-center gap-1"><Link2 size={12} /><span>/barber</span></span>}</span>
-            </button>
-
-            {/* Locked Branch Indicator */}
-            <div 
-              className="hidden sm:flex items-center gap-1.5 bg-slate-800/80 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-300 select-none"
-              title="الفرع المخصص لحسابك (مقيد لفرعك فقط)"
-            >
-              <Building2 size={13} className="text-emerald-400" />
-              <span>{activeBranch?.name || 'الفرع المخصص'}</span>
-              <span className="bg-slate-700 text-slate-300 text-[10px] px-1.5 py-0.5 rounded font-black flex items-center gap-1">
-                <Lock size={10} />
-                <span>فرعك</span>
-              </span>
             </div>
 
-            {onLogout && (
-              <button
-                onClick={onLogout}
-                className="bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 p-2 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                title="تسجيل الخروج"
-              >
-                <LogOut size={16} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* 2. DYNAMIC PERIOD FILTER SELECTOR */}
-        <div className="bg-slate-900 border-t border-slate-800/80 px-4 py-2">
-          <div className="max-w-5xl mx-auto flex items-center justify-between overflow-x-auto scrollbar-none gap-2">
-            <div className="flex items-center gap-1.5">
-              {[
-                { id: 'today', label: 'اليوم' },
-                { id: 'yesterday', label: 'أمس' },
-                { id: 'this_week', label: 'آخر 7 أيام' },
-                { id: 'this_month', label: 'هذا الشهر' },
-                { id: 'last_month', label: 'الشهر الماضي' },
-                { id: 'custom', label: 'تاريخ مخصص' }
-              ].map(item => (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onRefreshData && (
                 <button
-                  key={item.id}
-                  onClick={() => setPeriod(item.id as BarberPeriod)}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
-                    period === item.id 
-                      ? 'bg-gradient-to-r from-indigo-600 to-emerald-600 text-white shadow-md shadow-indigo-600/30' 
-                      : 'bg-slate-800/80 text-slate-400 hover:text-white hover:bg-slate-800'
+                  type="button"
+                  onClick={handleManualRefresh}
+                  disabled={isRefreshing}
+                  className="bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 p-2 rounded-xl transition-colors cursor-pointer"
+                  title="تحديث البيانات"
+                >
+                  <RefreshCw size={15} className={isRefreshing ? 'animate-spin' : ''} />
+                </button>
+              )}
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 p-2 rounded-xl transition-colors cursor-pointer"
+                  title="تسجيل الخروج"
+                >
+                  <LogOut size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* New Booking Arrival Visual Toast */}
+          {newBookingToast && (
+            <div className="mt-2 bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center justify-between animate-pulse">
+              <span className="flex items-center gap-1.5">
+                <Bell size={13} className="text-emerald-400" />
+                <span>{newBookingToast}</span>
+              </span>
+              <button type="button" onClick={() => setNewBookingToast('')} className="text-emerald-300">
+                <X size={13} />
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* 2. SHARED DATE FILTER BAR (Only on Earnings & Attendance tabs — default 1st to last day of current month) */}
+        {(activeTab === 'earnings' || activeTab === 'attendance') && (
+          <div className="bg-slate-900/80 border-b border-slate-800 px-3.5 py-2 space-y-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+              {[
+                { id: 'this_month', label: 'الشهر الحالي' },
+                { id: 'today', label: 'اليوم' },
+                { id: 'last_month', label: 'الشهر الماضي' },
+                { id: 'custom', label: 'فترة مخصصة' }
+              ].map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyDatePreset(p.id as DatePreset)}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer transition-all ${
+                    datePreset === p.id
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'bg-slate-800 text-slate-400 hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  {p.label}
                 </button>
               ))}
             </div>
 
-            <div className="text-[11px] text-indigo-400 font-bold hidden sm:flex items-center gap-1 shrink-0">
-              <Calendar size={13} />
-              <span>{dateRange.label}</span>
-            </div>
-          </div>
-
-          {/* Custom Date Pickers */}
-          {period === 'custom' && (
-            <div className="max-w-5xl mx-auto mt-2 pt-2 border-t border-slate-800/80 flex items-center gap-2 text-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-400 font-medium">من:</span>
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2 py-1">
+                <span className="text-slate-500 font-bold shrink-0">من</span>
                 <input
                   type="date"
-                  value={customStartDate}
-                  onChange={e => setCustomStartDate(e.target.value)}
-                  className="bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1 outline-none font-bold"
+                  value={startDate}
+                  onChange={e => {
+                    setDatePreset('custom');
+                    setStartDate(e.target.value);
+                  }}
+                  className="bg-transparent text-white font-mono text-[11px] outline-none w-full"
                 />
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-400 font-medium">إلى:</span>
+              <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2 py-1">
+                <span className="text-slate-500 font-bold shrink-0">إلى</span>
                 <input
                   type="date"
-                  value={customEndDate}
-                  onChange={e => setCustomEndDate(e.target.value)}
-                  className="bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1 outline-none font-bold"
+                  value={endDate}
+                  onChange={e => {
+                    setDatePreset('custom');
+                    setEndDate(e.target.value);
+                  }}
+                  className="bg-transparent text-white font-mono text-[11px] outline-none w-full"
                 />
               </div>
             </div>
-          )}
-        </div>
-      </header>
-
-      {/* MAIN CONTENT CONTAINER */}
-      <main className="max-w-5xl mx-auto px-4 pt-4 space-y-4">
-        {/* 3. LIVE TARGET ACHIEVED GAUGE (Daily / Monthly) */}
-        <section className="bg-gradient-to-r from-slate-900 via-indigo-950/60 to-slate-900 border border-indigo-500/30 rounded-3xl p-4 sm:p-5 shadow-2xl relative overflow-hidden">
-          <div className="absolute top-0 left-0 w-48 h-48 bg-indigo-500/10 rounded-full blur-2xl pointer-events-none"></div>
-
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 relative z-10">
-            {/* Target Title & Type */}
-            <div>
-              <div className="flex items-center gap-2 mb-1">
-                <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
-                  <Award size={18} />
-                </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-1.5">
-                    <Target size={16} className="text-indigo-400" />
-                    <span>{targetInfo.isDaily ? 'تارجت اليوم اللحظي (Daily Target)' : 'تارجت الشهر التراكمي (Monthly Target)'}</span>
-                  </h3>
-                  <p className="text-[11px] text-slate-400 font-medium">
-                    {targetInfo.isDaily ? 'يتجدد تلقائياً مع بداية كل يوم عمل جديد' : 'متابعة من أول الشهر وحتى نهايته'}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Target Counter Values */}
-            <div className="flex items-center gap-4 bg-slate-950/60 border border-slate-800 px-4 py-2 rounded-2xl">
-              <div className="text-right">
-                <p className="text-[10px] text-slate-400 font-bold">المحقق حالياً</p>
-                <p className="text-base sm:text-lg font-black text-emerald-400 font-mono">
-                  {targetInfo.achievedAmount} <span className="text-xs font-normal text-slate-400">{currency}</span>
-                </p>
-              </div>
-              <div className="h-7 w-px bg-slate-800"></div>
-              <div className="text-right">
-                <p className="text-[10px] text-slate-400 font-bold">المستهدف المطلوب</p>
-                <p className="text-base sm:text-lg font-black text-white font-mono">
-                  {targetInfo.targetAmount} <span className="text-xs font-normal text-slate-400">{currency}</span>
-                </p>
-              </div>
-            </div>
           </div>
+        )}
 
-          {/* Progress Bar & Percentage Gauge */}
-          <div className="mt-4 space-y-1.5 relative z-10">
-            <div className="flex items-center justify-between text-xs font-bold">
-              <span className="text-indigo-300 flex items-center gap-1">
-                <Activity size={13} className="text-emerald-400" />
-                <span>نسبة التحقيق: <strong>{targetInfo.percentage}%</strong></span>
-              </span>
-              <span className="text-slate-400 text-[11px]">
-                {targetInfo.remaining > 0 ? (
-                  <span>متبقي لتحقيق الهدف: <strong className="text-amber-400 font-mono">{targetInfo.remaining} {currency}</strong></span>
-                ) : (
-                  <span className="text-emerald-400 font-black flex items-center gap-1">
-                    <Sparkles size={13} className="text-emerald-400" />
-                    <span>تم تجاوز التارجت بنجاح!</span>
-                  </span>
-                )}
-              </span>
-            </div>
+        {/* 3. MAIN SCROLLABLE BODY */}
+        <main className="flex-1 px-3.5 pt-3 space-y-3">
 
-            {/* Progress Bar */}
-            <div className="w-full bg-slate-950 rounded-full h-3.5 p-0.5 border border-slate-800 overflow-hidden shadow-inner">
-              <div
-                className={`h-full rounded-full transition-all duration-700 ${
-                  targetInfo.percentage >= 100 
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-400 shadow-lg shadow-emerald-500/50' 
-                    : targetInfo.percentage >= 60 
-                    ? 'bg-gradient-to-r from-indigo-500 via-teal-500 to-emerald-500' 
-                    : 'bg-gradient-to-r from-amber-500 to-indigo-500'
-                }`}
-                style={{ width: `${targetInfo.percentage}%` }}
-              ></div>
-            </div>
-          </div>
-        </section>
-
-        {/* 4. SUMMARY KPI CARDS */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {/* KPI 1: Commission Earned in Period */}
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 shadow-lg relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-400">عمولتي المكتسبة</span>
-              <div className="w-7 h-7 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                <DollarSign size={14} />
-              </div>
-            </div>
-            <div className="text-lg sm:text-xl font-black text-emerald-400 font-mono">
-              {totalPeriodCommission} <span className="text-xs font-normal text-slate-400">{currency}</span>
-            </div>
-            <p className="text-[10px] text-slate-500 mt-1 truncate">عن: {dateRange.label}</p>
-          </div>
-
-          {/* KPI 2: Remaining Unpaid Commission Balance */}
-          <div className="bg-slate-900/90 border border-indigo-500/30 rounded-2xl p-3.5 shadow-lg relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-indigo-300">رصيد العمولة للصرف</span>
-              <div className="w-7 h-7 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
-                <Wallet size={14} />
-              </div>
-            </div>
-            <div className="text-lg sm:text-xl font-black text-indigo-400 font-mono">
-              {remainingCommissionBalance} <span className="text-xs font-normal text-slate-400">{currency}</span>
-            </div>
-            <p className="text-[10px] text-slate-500 mt-1 truncate">جاهز للصرف</p>
-          </div>
-
-          {/* KPI 3: Services Performed */}
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 shadow-lg relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-400">الخدمات المنفذة</span>
-              <div className="w-7 h-7 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center">
-                <Scissors size={14} />
-              </div>
-            </div>
-            <div className="text-lg sm:text-xl font-black text-white font-mono">
-              {performedServices.length} <span className="text-xs font-normal text-blue-400">خدمة</span>
-            </div>
-            <p className="text-[10px] text-slate-500 mt-1 truncate">خلال الفترة المختارة</p>
-          </div>
-
-          {/* KPI 4: Today's Bookings */}
-          <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 shadow-lg relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-400">حجوزات اليوم</span>
-              <div className="w-7 h-7 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center">
-                <Calendar size={14} />
-              </div>
-            </div>
-            <div className="text-lg sm:text-xl font-black text-purple-300 font-mono">
-              {todayBookingsCount} <span className="text-xs font-normal text-slate-400">موعد</span>
-            </div>
-            <p className="text-[10px] text-slate-500 mt-1 truncate">تاريخ {todayStr}</p>
-          </div>
-        </section>
-
-        {/* 5. NAVIGATION TABS */}
-        <div className="flex items-center bg-slate-900 p-1.5 rounded-2xl border border-slate-800 gap-1 overflow-x-auto scrollbar-none">
-          {[
-            { id: 'bookings', label: 'حجوزاتي ومواعيدي', icon: Calendar, count: filteredBookings.length },
-            { id: 'services', label: 'الخدمات والعمولات', icon: Scissors, count: performedServices.length },
-            { id: 'attendance', label: 'سجل الحضور والدوام', icon: Clock, count: attendanceStats.daysInPeriod },
-            { id: 'financials', label: 'السلف والمكافآت والخصومات', icon: Briefcase, count: financialRecordsFiltered.length }
-          ].map(tab => {
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`flex-1 min-w-[130px] py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                  activeTab === tab.id
-                    ? 'bg-gradient-to-r from-indigo-600 to-emerald-600 text-white shadow-md shadow-indigo-600/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
-                }`}
-              >
-                <Icon size={13} className={activeTab === tab.id ? 'text-white' : 'text-slate-400'} />
-                <span>{tab.label}</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                  activeTab === tab.id ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'
-                }`}>
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 6. TAB CONTENT */}
-
-        {/* ==================== TAB 1: BOOKINGS ==================== */}
-        {activeTab === 'bookings' && (
-          <div className="space-y-3">
-            {/* Filter buttons */}
-            <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-900/60 p-2.5 rounded-2xl border border-slate-800">
-              <div className="flex items-center gap-1.5">
+          {/* ================= TAB 1: BOOKINGS (PRIORITY #1) ================= */}
+          {activeTab === 'bookings' && (
+            <div className="space-y-3">
+              {/* Today / Upcoming / Past Switcher */}
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-2xl border border-slate-800">
                 {[
-                  { id: 'all', label: 'كافة المواعيد' },
-                  { id: 'pending', label: 'قيد الانتظار' },
-                  { id: 'confirmed', label: 'مؤكد' },
-                  { id: 'completed', label: 'مكتمل' }
-                ].map(f => (
+                  { id: 'today', label: 'اليوم', count: todayBookings.length },
+                  { id: 'upcoming', label: 'القادمة', count: upcomingBookings.length },
+                  { id: 'past', label: 'السابقة', count: pastBookings.length }
+                ].map(sc => (
                   <button
-                    key={f.id}
-                    onClick={() => setBookingFilter(f.id as any)}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
-                      bookingFilter === f.id ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-800'
+                    key={sc.id}
+                    type="button"
+                    onClick={() => setBookingScope(sc.id as BookingTimeScope)}
+                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      bookingScope === sc.id
+                        ? 'bg-gradient-to-r from-indigo-600 to-emerald-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {f.label}
+                    <span>{sc.label}</span>
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      bookingScope === sc.id ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'
+                    }`}>
+                      {sc.count}
+                    </span>
                   </button>
                 ))}
               </div>
 
-              <span className="text-[11px] text-slate-400 font-medium">
-                إجمالي المواعيد: <strong className="text-white">{filteredBookings.length}</strong>
-              </span>
-            </div>
+              {/* Bookings List */}
+              {visibleBookings.length === 0 ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center text-slate-400">
+                  <Calendar size={34} className="mx-auto mb-2 text-slate-600 opacity-70" />
+                  <p className="font-black text-sm text-slate-300">
+                    {bookingScope === 'today'
+                      ? 'لا توجد حجوزات مجدولة لك اليوم'
+                      : bookingScope === 'upcoming'
+                      ? 'لا توجد حجوزات قادمة'
+                      : 'لا توجد حجوزات سابقة'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    يتم تحديث القائمة تلقائياً كل 30 ثانية
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {visibleBookings.map(b => {
+                    const isToday = b.date === todayStr;
+                    const isCompleted = b.status === 'completed';
+                    const isCancelled = b.status === 'cancelled';
+                    const canFinish = isToday && !isCompleted && !isCancelled;
+                    const matchedClient = findClientForBooking(b);
+                    const hasPrefs = Boolean(
+                      matchedClient?.preferences?.hairStyleNotes ||
+                      matchedClient?.preferences?.beardStyleNotes ||
+                      matchedClient?.preferences?.shavingMethod ||
+                      matchedClient?.preferences?.skinSensitivities ||
+                      matchedClient?.preferences?.favoriteBeverage ||
+                      matchedClient?.preferences?.generalNotes ||
+                      matchedClient?.notes
+                    );
 
-            {filteredBookings.length === 0 ? (
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-10 text-center text-slate-400">
-                <Calendar size={36} className="mx-auto mb-2 text-slate-600 opacity-60" />
-                <p className="font-bold text-sm text-slate-300">لا توجد حجوزات مجدولة في هذه الفترة</p>
-                <p className="text-xs text-slate-500 mt-1">اختر فترة زمنية أخرى أو انتظر إسناد مواعيد جديدة من الاستقبال</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {filteredBookings.map(b => {
-                  const isCompleted = b.status === 'completed';
-                  return (
-                    <div 
-                      key={b.id}
-                      className={`bg-slate-900/90 border rounded-3xl p-4 transition-all shadow-lg relative ${
-                        isCompleted ? 'border-slate-800/80 opacity-80' : 'border-slate-700/80 hover:border-indigo-500'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between mb-3">
-                        <div>
-                          <h4 className="font-black text-white text-sm flex items-center gap-1.5">
-                            <User size={14} className="text-indigo-400" />
-                            <span>{b.clientName}</span>
-                          </h4>
-                          {b.phone && (
-                            <a
-                              href={`https://wa.me/${b.phone.replace(/[^0-9]/g, '')}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[11px] text-emerald-400 font-mono hover:underline flex items-center gap-1 mt-0.5"
-                            >
-                              <Phone size={11} />
-                              <span dir="ltr">{b.phone}</span>
-                            </a>
-                          )}
+                    return (
+                      <div
+                        key={b.id}
+                        onClick={() => setSelectedBookingDetail(b)}
+                        className={`bg-slate-900 border rounded-3xl p-3.5 shadow-lg transition-all cursor-pointer active:scale-[0.99] ${
+                          isCompleted
+                            ? 'border-slate-800/80 opacity-80'
+                            : isToday
+                            ? 'border-indigo-500/40 hover:border-indigo-400'
+                            : 'border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        {/* Top Row: Client Name (NO PHONE!) + Status */}
+                        <div className="flex items-start justify-between gap-2 mb-2.5">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <User size={14} className="text-indigo-400 shrink-0" />
+                              <h3 className="font-black text-sm text-white truncate">{b.clientName || 'عميل'}</h3>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              {b.queueNumber && (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono flex items-center gap-1">
+                                  <Ticket size={10} />
+                                  <span>دور B-{b.queueNumber}</span>
+                                </span>
+                              )}
+                              {hasPrefs && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  تفضيلات مسجلة
+                                </span>
+                              )}
+                              {b.referencePhotoUrl && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30 flex items-center gap-1">
+                                  <ImageIcon size={10} />
+                                  <span>صورة مرفقة</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {renderBookingStatusBadge(b.status)}
                         </div>
 
-                        <span className={`text-[10px] font-black px-2.5 py-1 rounded-full ${
-                          b.status === 'completed'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                            : b.status === 'confirmed'
-                            ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                        }`}>
-                          {b.status === 'completed' ? (
-                            <span className="flex items-center gap-1">
-                              <CheckCircle2 size={11} />
-                              <span>تم تنفيذ الخدمة</span>
-                            </span>
-                          ) : b.status === 'confirmed' ? (
-                            <span className="flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-blue-400"></span>
-                              <span>حجز مؤكد</span>
-                            </span>
-                          ) : (
-                            <span className="flex items-center gap-1">
-                              <Clock size={11} />
-                              <span>قيد الانتظار</span>
-                            </span>
-                          )}
-                        </span>
-                      </div>
-
-                      {/* Booking Time & Date */}
-                      <div className="flex items-center gap-3 text-xs text-slate-300 bg-slate-950/60 p-2.5 rounded-2xl mb-3 border border-slate-800">
-                        <div className="flex items-center gap-1 font-mono">
-                          <Calendar size={13} className="text-indigo-400" />
-                          <span>{b.date}</span>
+                        {/* Clear Date & Time Strip */}
+                        <div className="flex items-center justify-between bg-slate-950/80 border border-slate-800 rounded-2xl px-3 py-2 mb-2.5 text-xs">
+                          <span className="flex items-center gap-1.5 font-mono font-bold text-slate-200">
+                            <Calendar size={13} className="text-indigo-400" />
+                            <span>{b.date}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 font-mono font-black text-amber-400">
+                            <Clock size={13} />
+                            <span>{b.time}</span>
+                          </span>
                         </div>
-                        <div className="flex items-center gap-1 font-mono text-amber-400 font-bold">
-                          <Clock size={13} />
-                          <span>{b.time}</span>
-                        </div>
-                      </div>
 
-                      {/* Services list in booking */}
-                      <div className="space-y-1 mb-4">
-                        <p className="text-[10px] text-slate-400 font-bold">الخدمات المطلوبة مع الفني:</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {b.services?.map((s, idx) => (
-                            <span 
+                        {/* Services Badges (NO PRICES!) */}
+                        <div className="flex flex-wrap gap-1.5 mb-2.5">
+                          {(b.services || []).map((s, idx) => (
+                            <span
                               key={idx}
-                              className="bg-indigo-950/80 border border-indigo-800/60 text-indigo-200 text-xs px-2.5 py-1 rounded-xl font-bold flex items-center gap-1"
+                              className="bg-indigo-950/70 border border-indigo-800/50 text-indigo-200 text-[11px] px-2.5 py-1 rounded-xl font-bold flex items-center gap-1"
                             >
-                              <Scissors size={11} className="text-indigo-400" />
+                              <Scissors size={10} className="text-indigo-400" />
                               <span>{s.serviceName}</span>
                             </span>
                           ))}
                         </div>
+
+                        {/* Footer: Tap hint or Finish button (TODAY ONLY, non-completed) */}
+                        {canFinish ? (
+                          <div className="flex items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExtraServicesToAdd([]);
+                                setExtraServiceSearch('');
+                                setCompletingBooking(b);
+                              }}
+                              className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-2.5 px-3 rounded-2xl text-xs shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <CheckCircle2 size={15} />
+                              <span>إنهاء الخدمة وفتح فاتورة</span>
+                            </button>
+                          </div>
+                        ) : isCompleted ? (
+                          <div className="text-center py-1.5 text-[11px] text-emerald-400 font-bold bg-emerald-950/30 border border-emerald-800/40 rounded-2xl flex items-center justify-center gap-1.5">
+                            <Lock size={11} />
+                            <span>حجز منفذ (مغلق غير قابل للتعديل)</span>
+                          </div>
+                        ) : (
+                          <div className="text-center text-[10px] text-slate-500 font-bold pt-0.5">
+                            اضغط لعرض طلبات وتفضيلات العميل
+                          </div>
+                        )}
                       </div>
-
-                      {/* Actions: Complete Service */}
-                      {!isCompleted ? (
-                        <button
-                          onClick={() => setCompletingBookingId(b.id)}
-                          className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-2.5 px-4 rounded-2xl text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
-                        >
-                          <CheckCircle2 size={15} />
-                          <span>إنهاء الخدمة وحفظ الإنجاز</span>
-                        </button>
-                      ) : (
-                        <div className="text-center py-1.5 text-xs text-emerald-400 font-bold bg-emerald-950/30 border border-emerald-800/40 rounded-2xl flex items-center justify-center gap-1.5">
-                          <Check size={14} />
-                          <span>تم إنجاز هذه الخدمة بنجاح</span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ==================== TAB 2: SERVICES & COMMISSIONS ==================== */}
-        {activeTab === 'services' && (
-          <div className="space-y-4">
-            {/* Commission Summary & Payout Balance Banner */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="bg-gradient-to-br from-indigo-950/80 to-slate-900 p-4 rounded-3xl border border-indigo-800/60 shadow-lg">
-                <p className="text-xs text-indigo-300 font-bold mb-1">إجمالي العمولات المكتسبة (الكل)</p>
-                <p className="text-2xl font-black text-white font-mono">{allTimeCommissionEarned} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-slate-400 mt-1">من كافة الخدمات المنفذة</p>
-              </div>
-
-              <div className="bg-gradient-to-br from-slate-900 to-slate-900 p-4 rounded-3xl border border-slate-800 shadow-lg">
-                <p className="text-xs text-slate-400 font-bold mb-1">إجمالي ما تم صرفه واستلامه</p>
-                <p className="text-2xl font-black text-emerald-400 font-mono">{totalCommissionPaid} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-slate-400 mt-1">حسب سجلات الصرف المالية</p>
-              </div>
-
-              <div className="bg-gradient-to-br from-emerald-950/80 to-slate-900 p-4 rounded-3xl border border-emerald-600/40 shadow-lg">
-                <p className="text-xs text-emerald-300 font-bold mb-1">الرصيد المتبقي المستحق للصرف</p>
-                <p className="text-2xl font-black text-emerald-400 font-mono">{remainingCommissionBalance} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-emerald-400 font-bold mt-1 flex items-center gap-1">
-                  <Banknote size={11} />
-                  <span>جاهز للتسليم</span>
-                </p>
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+          )}
 
-            {/* Privacy notice banner */}
-            <div className="bg-indigo-950/40 border border-indigo-800/40 rounded-2xl p-3 flex items-center justify-between text-xs text-indigo-300 font-semibold">
-              <div className="flex items-center gap-2">
-                <EyeOff size={15} className="text-indigo-400 shrink-0" />
-                <span>عرض الخدمات المنفذة ومبلغ عمولتك المستحق فقط (أسعار الفواتير محجوبة ومحمية بنظام الخصوصية).</span>
-              </div>
-              <span className="text-[10px] bg-indigo-500/20 text-indigo-300 px-2 py-0.5 rounded-md font-bold flex items-center gap-1">
-                <Shield size={11} />
-                <span>VIP Privacy</span>
-              </span>
-            </div>
-
-            {/* Performed Services Table / Cards */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h4 className="font-extrabold text-sm text-white flex items-center gap-2">
-                  <Scissors size={16} className="text-indigo-400" />
-                  <span>سجل الخدمات المنفذة ({performedServices.length})</span>
-                </h4>
-                <span className="text-xs text-emerald-400 font-bold">
-                  إجمالي عمولة الفترة: {totalPeriodCommission} {currency}
+          {/* ================= TAB 2: COMMISSIONS, TARGET & FINANCIALS ================= */}
+          {activeTab === 'earnings' && (
+            <div className="space-y-3">
+              {/* Privacy Badge */}
+              <div className="bg-indigo-950/40 border border-indigo-800/40 rounded-2xl px-3 py-2 flex items-center justify-between text-[11px] text-indigo-300 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <EyeOff size={13} className="text-indigo-400 shrink-0" />
+                  <span>عرض العمولات والتارجت فقط (أسعار الفواتير محجوبة)</span>
                 </span>
+                <Shield size={13} className="text-indigo-400 shrink-0" />
               </div>
 
-              {performedServices.length === 0 ? (
-                <div className="py-8 text-center text-slate-500 text-xs">
-                  لا توجد خدمات مسجلة في هذه الفترة المختارة
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                  {performedServices.map((s, idx) => (
-                    <div 
-                      key={idx}
-                      className="bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800/80 rounded-2xl p-3 flex items-center justify-between transition-colors text-xs"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center font-bold">
-                          {idx + 1}
-                        </div>
-                        <div>
-                          <p className="font-extrabold text-white">{s.serviceName}</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
-                            <span>{s.date}</span>
-                            <span>•</span>
-                            <span className="text-slate-500">{s.time}</span>
-                            <span>•</span>
-                            <span className="text-slate-400">{s.clientName}</span>
-                          </p>
-                        </div>
+              {/* Real Target Progress Gauge (Matches HRScreen Target Engine 100%, hides raw invoice sales) */}
+              {targetCalc && targetCalc.targetType !== 'none' && (
+                <section className="bg-gradient-to-br from-slate-900 via-indigo-950/60 to-slate-900 border border-indigo-500/35 rounded-3xl p-4 shadow-xl space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+                        <Target size={16} />
                       </div>
+                      <div>
+                        <h3 className="text-xs font-black text-white">
+                          {targetCalc.isDaily ? 'التارجت اليومي' : 'التارجت الشهري'}
+                        </h3>
+                        <p className="text-[10px] text-slate-400 font-semibold">{targetCalc.targetMethodLabel}</p>
+                      </div>
+                    </div>
+                    <span className={`text-base font-black font-mono px-2.5 py-1 rounded-xl border ${
+                      targetCalc.isTargetAchieved
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                    }`}>
+                      {Math.min(100, Math.round(targetCalc.achievementPercentage))}%
+                    </span>
+                  </div>
 
-                      {/* ONLY Commission amount shown! */}
-                      <div className="text-left bg-emerald-950/60 border border-emerald-800/50 px-3 py-1.5 rounded-xl">
-                        <span className="text-[10px] text-slate-400 block">عمولتي</span>
-                        <span className="font-black text-emerald-400 font-mono text-sm">
-                          +{s.commissionAmount} {currency}
+                  <div className="w-full bg-slate-950 rounded-full h-3 p-0.5 border border-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-700 ${
+                        targetCalc.isTargetAchieved
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                          : 'bg-gradient-to-r from-amber-500 via-indigo-500 to-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.round(targetCalc.achievementPercentage))}%` }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="text-slate-400">
+                      {targetCalc.isTargetAchieved ? (
+                        <span className="text-emerald-400 flex items-center gap-1">
+                          <Sparkles size={12} />
+                          <span>تم تحقيق التارجت بنجاح!</span>
                         </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Commission Payouts History (سجل صرف العمولات) */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-3">
-              <h4 className="font-extrabold text-sm text-white flex items-center gap-2 border-b border-slate-800 pb-3">
-                <Wallet size={16} className="text-emerald-400" />
-                <span>سجل صرف واستلام العمولات ({commissionPayouts.length})</span>
-              </h4>
-
-              {commissionPayouts.length === 0 ? (
-                <div className="py-6 text-center text-slate-500 text-xs">
-                  لم يتم تسجيل دفعات صرف عمولات سابقة
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {commissionPayouts.map((p, idx) => (
-                    <div 
-                      key={idx}
-                      className="bg-slate-950/60 border border-slate-800/80 rounded-2xl p-3 flex items-center justify-between text-xs"
-                    >
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                          <Check size={14} />
-                        </div>
-                        <div>
-                          <p className="font-bold text-white">صرف دفعة عمولة</p>
-                          <p className="text-[10px] text-slate-400">{p.date} • {p.note || 'تم الاستلام نقداً'}</p>
-                        </div>
-                      </div>
-                      <span className="font-mono font-black text-emerald-400 text-sm">
-                        {p.amount} {currency}
+                      ) : (
+                        <span>الحالة: قيد التحقيق ({targetCalc.validItemsCount} خدمة محتسبة)</span>
+                      )}
+                    </span>
+                    {targetCalc.commissionAmount > 0 && (
+                      <span className="text-emerald-400 font-mono font-black">
+                        +{Math.round(targetCalc.commissionAmount)} {currency}
                       </span>
-                    </div>
-                  ))}
-                </div>
+                    )}
+                  </div>
+                </section>
               )}
-            </div>
-          </div>
-        )}
 
-        {/* ==================== TAB 3: ATTENDANCE & TIMESHEET ==================== */}
-        {activeTab === 'attendance' && (
-          <div className="space-y-4">
-            {/* Attendance Counters Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow-lg">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] font-bold text-slate-400">أيام الانتظام (بالوقت)</span>
-                  <div className="w-7 h-7 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                    <UserCheck size={14} />
-                  </div>
-                </div>
-                <div className="text-xl font-black text-emerald-400 font-mono">{attendanceStats.regularDays} <span className="text-xs font-normal text-slate-400">يوم</span></div>
-                <p className="text-[10px] text-emerald-400/80 mt-1">حضور في الموعد</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow-lg">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] font-bold text-slate-400">أيام التأخير</span>
-                  <div className="w-7 h-7 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
-                    <Clock size={14} />
-                  </div>
-                </div>
-                <div className="text-xl font-black text-amber-400 font-mono">{attendanceStats.lateDays} <span className="text-xs font-normal text-slate-400">يوم</span></div>
-                <p className="text-[10px] text-amber-400/80 mt-1">تأخير: {attendanceStats.totalDelayMinutes} دقيقة</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow-lg">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] font-bold text-slate-400">أيام الغياب</span>
-                  <div className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center">
-                    <UserX size={14} />
-                  </div>
-                </div>
-                <div className="text-xl font-black text-rose-400 font-mono">{attendanceStats.absentDays} <span className="text-xs font-normal text-slate-400">يوم</span></div>
-                <p className="text-[10px] text-rose-400/80 mt-1">بدون إذن مسبق</p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow-lg">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] font-bold text-slate-400">الإجازات (براتب / بدون)</span>
-                  <div className="w-7 h-7 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center">
-                    <Coffee size={14} />
-                  </div>
-                </div>
-                <div className="text-xl font-black text-blue-400 font-mono">
-                  {attendanceStats.paidLeaveDays + attendanceStats.unpaidLeaveDays} <span className="text-xs font-normal text-slate-400">يوم</span>
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  براتب: {attendanceStats.paidLeaveDays} | بدون: {attendanceStats.unpaidLeaveDays}
-                </p>
-              </div>
-            </div>
-
-            {/* Attendance Chart & Shift Times */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h4 className="font-extrabold text-sm text-white flex items-center gap-2">
-                  <Activity size={16} className="text-indigo-400" />
-                  <span>سجل مواعيد الوردية وجدول الدوام</span>
-                </h4>
-                <div className="text-xs text-slate-400 font-mono flex items-center gap-2">
-                  <span>دخول: <strong className="text-emerald-400">{attendanceStats.baseCheckIn}</strong></span>
-                  <span>|</span>
-                  <span>خروج: <strong className="text-amber-400">{attendanceStats.baseCheckOut}</strong></span>
-                </div>
-              </div>
-
-              {/* Visual Distribution Bar */}
-              <div className="space-y-2">
-                <div className="flex justify-between text-xs font-bold">
-                  <span className="text-slate-300">توزيع نسبة الدوام والانضباط</span>
-                  <span className="text-emerald-400">
-                    {Math.round((attendanceStats.regularDays / Math.max(1, attendanceStats.daysInPeriod)) * 100)}% انضباط
+              {/* Commission KPIs (2x2 Grid for Mobile) */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <span className="text-[10px] font-bold text-slate-400 block">عمولة الفترة</span>
+                  <span className="text-lg font-black text-emerald-400 font-mono block mt-0.5">
+                    {commissionSummary.periodEarned} <span className="text-[10px] font-normal text-slate-400">{currency}</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5 truncate">
+                    {getCommissionModelLabel(currentEmployee)}
                   </span>
                 </div>
 
-                <div className="w-full bg-slate-950 rounded-full h-4 p-0.5 border border-slate-800 flex overflow-hidden">
-                  <div 
-                    className="bg-emerald-500 h-full rounded-r-full"
-                    style={{ width: `${(attendanceStats.regularDays / attendanceStats.daysInPeriod) * 100}%` }}
-                    title="أيام منتظمة"
-                  />
-                  <div 
-                    className="bg-amber-500 h-full"
-                    style={{ width: `${(attendanceStats.lateDays / attendanceStats.daysInPeriod) * 100}%` }}
-                    title="أيام تأخير"
-                  />
-                  <div 
-                    className="bg-rose-500 h-full"
-                    style={{ width: `${(attendanceStats.absentDays / attendanceStats.daysInPeriod) * 100}%` }}
-                    title="أيام غياب"
-                  />
-                  <div 
-                    className="bg-blue-500 h-full rounded-l-full"
-                    style={{ width: `${((attendanceStats.paidLeaveDays + attendanceStats.unpaidLeaveDays) / attendanceStats.daysInPeriod) * 100}%` }}
-                    title="إجازات"
-                  />
+                <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-3">
+                  <span className="text-[10px] font-bold text-indigo-300 block">الرصيد المتبقي للصرف</span>
+                  <span className="text-lg font-black text-indigo-400 font-mono block mt-0.5">
+                    {commissionSummary.remainingBalance} <span className="text-[10px] font-normal text-slate-400">{currency}</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5">
+                    مصروف: {commissionSummary.allTimePaidOut} {currency}
+                  </span>
                 </div>
 
-                <div className="flex items-center justify-between text-[10px] text-slate-400 font-semibold pt-1">
-                  <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500"></span> منتظم</span>
-                  <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500"></span> متأخر</span>
-                  <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-500"></span> غائب</span>
-                  <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-blue-500"></span> إجازات</span>
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <span className="text-[10px] font-bold text-slate-400 block">إجمالي السلف</span>
+                  <span className="text-lg font-black text-amber-400 font-mono block mt-0.5">
+                    {financialPeriodData.totalAdvances} <span className="text-[10px] font-normal text-slate-400">{currency}</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5">
+                    {financialPeriodData.advances.length} حركة بالفترة
+                  </span>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <span className="text-[10px] font-bold text-slate-400 block">المكافآت / الخصومات</span>
+                  <div className="flex items-center gap-2 mt-1 font-mono text-xs font-black">
+                    <span className="text-emerald-400">+{financialPeriodData.totalBonuses}</span>
+                    <span className="text-slate-600">/</span>
+                    <span className="text-rose-400">-{financialPeriodData.totalDeductions}</span>
+                  </div>
+                  <span className="text-[10px] text-slate-500 block mt-0.5">{currency}</span>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
 
-        {/* ==================== TAB 4: ADVANCES, BONUSES & DEDUCTIONS ==================== */}
-        {activeTab === 'financials' && (
-          <div className="space-y-4">
-            {/* Financial Totals Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* Advances Total */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-lg">
-                <p className="text-xs text-slate-400 font-bold mb-1">إجمالي السلف المستلمة</p>
-                <p className="text-2xl font-black text-amber-400 font-mono">{totalAdvances} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-slate-500 mt-1">خلال الفترة المختارة</p>
-              </div>
-
-              {/* Deductions Total */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-lg">
-                <p className="text-xs text-slate-400 font-bold mb-1">الخصومات والجزاءات</p>
-                <p className="text-2xl font-black text-rose-400 font-mono">{totalDeductions} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-slate-500 mt-1">تأخيرات أو جزاءات نقدية</p>
-              </div>
-
-              {/* Bonuses Total */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-lg">
-                <p className="text-xs text-slate-400 font-bold mb-1">المكافآت والتحفيزات</p>
-                <p className="text-2xl font-black text-emerald-400 font-mono">+{totalBonuses} <span className="text-xs font-normal text-slate-400">{currency}</span></p>
-                <p className="text-[10px] text-emerald-400 font-bold mt-1 flex items-center gap-1">
-                  <Sparkles size={11} />
-                  <span>حوافز إضافية</span>
-                </p>
-              </div>
-            </div>
-
-            {/* Advances Log with Clickable Details */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h4 className="font-extrabold text-sm text-white flex items-center gap-2">
-                  <Wallet size={16} className="text-amber-400" />
-                  <span>سجل السلف النقدية ({advancesList.length})</span>
-                </h4>
-                <span className="text-xs text-slate-400">انقر على أي سلفة لعرض التفاصيل الكاملة</span>
-              </div>
-
-              {advancesList.length === 0 ? (
-                <div className="py-6 text-center text-slate-500 text-xs">
-                  لا توجد سلف مسجلة خلال هذه الفترة
+              {/* Advances Section (سجل السلف بين تاريخين) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                    <Wallet size={14} className="text-amber-400" />
+                    <span>سجل السلف ({financialPeriodData.advances.length})</span>
+                  </h4>
+                  <span className="text-xs font-mono font-black text-amber-400">
+                    {financialPeriodData.totalAdvances} {currency}
+                  </span>
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  {advancesList.map(adv => (
-                    <div 
-                      key={adv.id}
-                      onClick={() => setSelectedAdvance(adv)}
-                      className="bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between cursor-pointer transition-all hover:border-amber-500/50 group"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold">
-                          <Banknote size={16} />
+
+                {financialPeriodData.advances.length === 0 ? (
+                  <p className="text-center text-[11px] text-slate-500 py-3">لا توجد سلف مسجلة خلال الفترة المحددة</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {financialPeriodData.advances.map(adv => (
+                      <div
+                        key={adv.id}
+                        onClick={() => setSelectedAdvance(adv)}
+                        className="bg-slate-950/70 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between cursor-pointer active:scale-[0.99]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{adv.note || 'سلفة نقدية'}</p>
+                          <p className="text-[10px] text-slate-400 font-mono">{adv.date}</p>
                         </div>
-                        <div>
-                          <p className="font-bold text-white text-xs">سلفة نقدية</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5">{adv.date} • {adv.note || 'طلب سلفة شخصية'}</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-black text-amber-400 text-sm">
+                        <span className="font-mono font-black text-amber-400 text-xs shrink-0">
                           {adv.amount} {currency}
                         </span>
-                        <span className="text-xs text-slate-500 group-hover:text-amber-400 group-hover:translate-x-[-2px] transition-all">
-                          ‹
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Deductions & Bonuses Log */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {/* Deductions */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-3">
-                <h4 className="font-extrabold text-sm text-white flex items-center gap-2 border-b border-slate-800 pb-2">
-                  <ArrowDownRight size={16} className="text-rose-400" />
-                  <span>الخصومات والجزاءات ({deductionsList.length})</span>
-                </h4>
-
-                {deductionsList.length === 0 ? (
-                  <div className="py-4 text-center text-slate-500 text-xs flex items-center justify-center gap-1.5">
-                    <Sparkles size={13} className="text-emerald-400" />
-                    <span>سجل نظيف، لا توجد خصومات</span>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {deductionsList.map(d => (
-                      <div key={d.id} className="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-xs">
-                        <div>
-                          <p className="font-bold text-rose-300">{d.note || 'خصم إداري'}</p>
-                          <p className="text-[10px] text-slate-500">{d.date}</p>
-                        </div>
-                        <span className="font-mono font-black text-rose-400">-{d.amount || 0} {currency}</span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* Bonuses */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-3">
-                <h4 className="font-extrabold text-sm text-white flex items-center gap-2 border-b border-slate-800 pb-2">
-                  <ArrowUpRight size={16} className="text-emerald-400" />
-                  <span>المكافآت والحوافز ({bonusesList.length})</span>
-                </h4>
+              {/* Paid-Out Tips Log ONLY (Requirement #4: NEVER shows unpaid/pending tips!) */}
+              {paidOutTipsList.length > 0 && (
+                <div className="bg-slate-900 border border-emerald-500/30 rounded-3xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                      <Banknote size={14} className="text-emerald-400" />
+                      <span>سجل البقشيش المصروف من الإدارة ({paidOutTipsList.length})</span>
+                    </h4>
+                    <span className="text-xs font-mono font-black text-emerald-400">
+                      {totalPaidOutTips} {currency}
+                    </span>
+                  </div>
 
-                {bonusesList.length === 0 ? (
-                  <div className="py-4 text-center text-slate-500 text-xs">لا توجد مكافآت مسجلة في هذه الفترة</div>
+                  <div className="space-y-1.5">
+                    {paidOutTipsList.map(t => (
+                      <div key={t.id} className="bg-slate-950/70 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-emerald-300">تم الصرف من الإدارة</p>
+                          <p className="text-[10px] text-slate-400 font-mono">
+                            {(t.paidOutAt || t.date || '').split('T')[0]}
+                            {t.notes ? ` • ${t.notes}` : ''}
+                          </p>
+                        </div>
+                        <span className="font-mono font-black text-emerald-400 shrink-0">
+                          +{t.amount} {currency}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Performed Services & Commissions Log (NO PRICES!) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                    <Scissors size={14} className="text-indigo-400" />
+                    <span>الخدمات المنفذة ({commissionSummary.periodItemsCount})</span>
+                  </h4>
+                  <span className="text-[11px] font-bold text-emerald-400 font-mono">
+                    {commissionSummary.periodEarned} {currency}
+                  </span>
+                </div>
+
+                {commissionSummary.periodItems.length === 0 ? (
+                  <p className="text-center text-[11px] text-slate-500 py-4">لا توجد خدمات منفذة خلال هذه الفترة</p>
                 ) : (
-                  <div className="space-y-2">
-                    {bonusesList.map(b => (
-                      <div key={b.id} className="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                  <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+                    {commissionSummary.periodItems.map(item => (
+                      <div key={item.id} className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-white truncate">{item.serviceName}</p>
+                          <p className="text-[10px] text-slate-400 mt-0.5">
+                            {item.date} {item.time ? `• ${item.time}` : ''} • {item.clientName}
+                          </p>
+                        </div>
+                        {item.commissionAmount > 0 && (
+                          <span className="bg-emerald-950/60 border border-emerald-800/50 text-emerald-400 font-mono font-black text-[11px] px-2 py-1 rounded-xl shrink-0">
+                            +{item.commissionAmount} {currency}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Bonuses & Deductions */}
+              {(financialPeriodData.bonuses.length > 0 || financialPeriodData.deductions.length > 0) && (
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-3.5 space-y-2.5">
+                  <h4 className="text-xs font-black text-white flex items-center gap-1.5 border-b border-slate-800 pb-2">
+                    <Briefcase size={14} className="text-indigo-400" />
+                    <span>المكافآت والخصومات</span>
+                  </h4>
+                  <div className="space-y-1.5">
+                    {financialPeriodData.bonuses.map(b => (
+                      <div key={b.id} className="bg-slate-950/70 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between text-xs">
                         <div>
-                          <p className="font-bold text-emerald-300">{b.note || 'مكافأة تميز'}</p>
-                          <p className="text-[10px] text-slate-500">{b.date}</p>
+                          <p className="font-bold text-emerald-300 flex items-center gap-1">
+                            <ArrowUpRight size={12} />
+                            <span>{b.note || 'مكافأة'}</span>
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono">{b.date}</p>
                         </div>
                         <span className="font-mono font-black text-emerald-400">+{b.amount} {currency}</span>
                       </div>
                     ))}
+                    {financialPeriodData.deductions.map(d => (
+                      <div key={d.id} className="bg-slate-950/70 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between text-xs">
+                        <div>
+                          <p className="font-bold text-rose-300 flex items-center gap-1">
+                            <ArrowDownRight size={12} />
+                            <span>{d.note || 'خصم إداري'}</span>
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono">{d.date}</p>
+                        </div>
+                        <span className="font-mono font-black text-rose-400">
+                          -{d.amount ? `${d.amount} ${currency}` : `${d.days || 0} يوم`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= TAB 3: REAL ATTENDANCE & TIMESHEET ================= */}
+          {activeTab === 'attendance' && (
+            <div className="space-y-3">
+              {/* Attendance Counters */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400">أيام الحضور</span>
+                    <UserCheck size={14} className="text-emerald-400" />
+                  </div>
+                  <p className="text-xl font-black text-emerald-400 font-mono mt-1">{attendanceData.presentDays}</p>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400">أيام التأخير</span>
+                    <Clock size={14} className="text-amber-400" />
+                  </div>
+                  <p className="text-xl font-black text-amber-400 font-mono mt-1">
+                    {attendanceData.lateDays}
+                    <span className="text-[10px] font-normal text-slate-400 mr-1">({attendanceData.totalDelayMinutes} د)</span>
+                  </p>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400">أيام الغياب</span>
+                    <UserX size={14} className="text-rose-400" />
+                  </div>
+                  <p className="text-xl font-black text-rose-400 font-mono mt-1">{attendanceData.absentDays}</p>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400">الإجازات</span>
+                    <Coffee size={14} className="text-sky-400" />
+                  </div>
+                  <p className="text-xl font-black text-sky-400 font-mono mt-1">{attendanceData.leaveDays}</p>
+                </div>
+              </div>
+
+              {/* Shift Schedule Info */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl px-3.5 py-2.5 flex items-center justify-between text-xs">
+                <span className="text-slate-400 font-bold">مواعيد الدوام المقررة:</span>
+                <span className="font-mono font-bold text-white">
+                  {currentEmployee.checkInTime || '09:00'} — {currentEmployee.checkOutTime || '21:00'}
+                </span>
+              </div>
+
+              {/* Daily Real Check-In / Check-Out Log */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-3.5 space-y-2">
+                <h4 className="text-xs font-black text-white flex items-center gap-1.5 border-b border-slate-800 pb-2">
+                  <Activity size={14} className="text-indigo-400" />
+                  <span>سجل الحضور والانصراف اليومي ({attendanceData.rows.length} يوم)</span>
+                </h4>
+
+                {attendanceData.rows.length === 0 ? (
+                  <p className="text-center text-[11px] text-slate-500 py-5">لا توجد سجلات حضور في هذه الفترة</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-[52vh] overflow-y-auto pr-0.5">
+                    {attendanceData.rows.map(row => (
+                      <div
+                        key={row.date}
+                        className="bg-slate-950/75 border border-slate-800/80 rounded-2xl p-2.5 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <p className="font-mono font-bold text-white">{row.date}</p>
+                          <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-0.5">
+                            <span>دخول: <strong className="text-emerald-400">{row.checkIn || '--:--'}</strong></span>
+                            <span>•</span>
+                            <span>انصراف: <strong className="text-amber-400">{row.checkOut || '--:--'}</strong></span>
+                          </div>
+                        </div>
+
+                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
+                          row.status === 'present'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : row.status === 'late'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            : row.status === 'leave'
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                            : row.status === 'off'
+                            ? 'bg-slate-800 text-slate-400 border border-slate-700'
+                            : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                        }`}>
+                          {row.statusLabel}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* 4. FIXED MOBILE BOTTOM NAVIGATION (3 TABS) */}
+        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-2 py-2">
+          <div className="grid grid-cols-3 gap-1">
+            {[
+              { id: 'bookings', label: 'حجوزاتي', icon: Calendar, badge: todayBookings.filter(b => b.status !== 'completed' && b.status !== 'cancelled').length },
+              { id: 'earnings', label: 'عمولاتي وحساباتي', icon: Award, badge: 0 },
+              { id: 'attendance', label: 'الحضور والانصراف', icon: Clock, badge: 0 }
+            ].map(tab => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id as BarberTab)}
+                  className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all cursor-pointer relative ${
+                    isActive
+                      ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/40'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon size={18} className={isActive ? 'text-indigo-400' : 'text-slate-400'} />
+                    {tab.badge > 0 && (
+                      <span className="absolute -top-1.5 -left-2.5 bg-emerald-500 text-slate-950 text-[9px] font-black min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center">
+                        {tab.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-black leading-none">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* 5. CLIENT ARRIVAL & PREFERENCES BOTTOM SHEET (Requirement #6 & #7 — ZERO PHONE NUMBERS!) */}
+        {selectedBookingDetail && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-2"
+            onClick={() => setSelectedBookingDetail(null)}
+          >
+            <div
+              className="w-full max-w-[420px] max-h-[88vh] overflow-y-auto bg-slate-900 border border-slate-700 rounded-3xl p-4 shadow-2xl space-y-3.5"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div className="min-w-0">
+                  <h3 className="font-black text-base text-white flex items-center gap-1.5 truncate">
+                    <User size={16} className="text-indigo-400 shrink-0" />
+                    <span>{selectedBookingDetail.clientName || 'عميل'}</span>
+                  </h3>
+                  <p className="text-[11px] font-mono text-amber-400 font-bold mt-0.5">
+                    {selectedBookingDetail.date} • {selectedBookingDetail.time}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBookingDetail(null)}
+                  className="bg-slate-800 text-slate-300 p-1.5 rounded-xl cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Requested Services */}
+              <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3 space-y-1.5">
+                <p className="text-[11px] font-black text-indigo-300">طلبات العميل في هذا الحجز:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(selectedBookingDetail.services || []).map((s, idx) => (
+                    <span key={idx} className="bg-indigo-950/80 border border-indigo-800/60 text-indigo-200 text-xs px-2.5 py-1 rounded-xl font-bold">
+                      {s.serviceName}
+                    </span>
+                  ))}
+                </div>
+                {selectedBookingDetail.notes && (
+                  <p className="text-xs text-slate-300 pt-1.5 border-t border-slate-800/80 leading-relaxed">
+                    <strong className="text-slate-400">ملاحظة الحجز: </strong>
+                    {selectedBookingDetail.notes}
+                  </p>
+                )}
+              </div>
+
+              {/* Reference Photo (Zoom only — NO download/share) */}
+              {selectedBookingDetail.referencePhotoUrl && (
+                <div className="bg-slate-950/70 border border-purple-500/30 rounded-2xl p-3 space-y-2">
+                  <p className="text-[11px] font-black text-purple-300 flex items-center gap-1.5">
+                    <ImageIcon size={13} />
+                    <span>الصورة المرجعية المطلوبة ({selectedBookingDetail.referenceStyleTitle || 'صورة القصة'})</span>
+                  </p>
+                  <div
+                    onClick={() => setZoomedPhotoUrl(selectedBookingDetail.referencePhotoUrl || null)}
+                    onContextMenu={e => e.preventDefault()}
+                    className="relative rounded-2xl overflow-hidden border border-slate-800 cursor-zoom-in group"
+                  >
+                    <img
+                      src={selectedBookingDetail.referencePhotoUrl}
+                      alt="Reference"
+                      draggable={false}
+                      className="w-full max-h-48 object-cover pointer-events-none"
+                    />
+                    <div className="absolute bottom-2 left-2 bg-black/70 text-white text-[10px] font-bold px-2.5 py-1 rounded-xl flex items-center gap-1">
+                      <ZoomIn size={12} />
+                      <span>اضغط للتكبير</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Concise Client Preferences Card (Exact 5 requested items ONLY) */}
+              <div className="bg-slate-950/80 border border-amber-500/30 rounded-2xl p-3 space-y-2">
+                <p className="text-[11px] font-black text-amber-300 flex items-center gap-1.5">
+                  <Sparkles size={13} />
+                  <span>تفضيلات العميل المسجلة</span>
+                </p>
+
+                {(() => {
+                  const p = detailClient?.preferences;
+                  const favStyle = [p?.hairStyleNotes, p?.beardStyleNotes].filter(Boolean).join(' — ');
+                  const toolsPref = formatShavingMethod(p?.shavingMethod);
+                  const drinkPref = [p?.favoriteBeverage, formatSugarLevel(p?.sugarLevel), formatWaterTemp(p?.waterTemperature)].filter(Boolean).join(' • ');
+                  const allergy = p?.skinSensitivities || '';
+                  const clientNotes = [p?.generalNotes, detailClient?.notes].filter(Boolean).join(' | ');
+
+                  const hasAny = Boolean(favStyle || toolsPref || drinkPref || allergy || clientNotes);
+                  if (!hasAny) {
+                    return <p className="text-[11px] text-slate-500 text-center py-2">لا توجد تفضيلات مسجلة لهذا العميل بعد</p>;
+                  }
+
+                  return (
+                    <div className="space-y-2 text-xs">
+                      {favStyle && (
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 font-bold block">القصة المفضلة:</span>
+                          <span className="text-white font-bold">{favStyle}</span>
+                        </div>
+                      )}
+                      {toolsPref && (
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 font-bold block">الأدوات / طريقة الحلاقة:</span>
+                          <span className="text-white font-bold">{toolsPref}</span>
+                        </div>
+                      )}
+                      {drinkPref && (
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 font-bold block">القهوة والمشروبات المفضلة:</span>
+                          <span className="text-amber-300 font-bold">{drinkPref}</span>
+                        </div>
+                      )}
+                      {allergy && (
+                        <div className="bg-rose-950/50 border border-rose-500/40 rounded-xl p-2">
+                          <span className="text-[10px] text-rose-300 font-black flex items-center gap-1">
+                            <AlertTriangle size={11} />
+                            <span>حساسية / تحذير مهم:</span>
+                          </span>
+                          <span className="text-rose-200 font-bold block mt-0.5">{allergy}</span>
+                        </div>
+                      )}
+                      {clientNotes && (
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 font-bold flex items-center gap-1">
+                            <FileText size={10} />
+                            <span>ملاحظات العميل:</span>
+                          </span>
+                          <span className="text-slate-200 font-medium block mt-0.5">{clientNotes}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Action Button inside Detail Sheet (TODAY ONLY & non-completed) */}
+              {selectedBookingDetail.date === todayStr &&
+                selectedBookingDetail.status !== 'completed' &&
+                selectedBookingDetail.status !== 'cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedBookingDetail;
+                      setSelectedBookingDetail(null);
+                      setExtraServicesToAdd([]);
+                      setExtraServiceSearch('');
+                      setCompletingBooking(target);
+                    }}
+                    className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black py-3 rounded-2xl text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 size={16} />
+                    <span>إنهاء الخدمة وفتح فاتورة للعميل</span>
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
+
+        {/* 6. ZOOM-ONLY IMAGE LIGHTBOX (No download / share) */}
+        {zoomedPhotoUrl && (
+          <div
+            className="fixed inset-0 z-[60] bg-black/95 flex items-center justify-center p-4"
+            onClick={() => setZoomedPhotoUrl(null)}
+            onContextMenu={e => e.preventDefault()}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomedPhotoUrl(null)}
+              className="absolute top-4 left-4 bg-white/15 text-white p-2 rounded-full cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+            <img
+              src={zoomedPhotoUrl}
+              alt="Zoomed Reference"
+              draggable={false}
+              className="max-w-full max-h-[85vh] object-contain rounded-2xl pointer-events-none"
+            />
+          </div>
+        )}
+
+        {/* 7. COMPLETE BOOKING + OPTIONAL EXTRA SERVICES MODAL (TODAY ONLY, NO PRICES SHOWN!) */}
+        {completingBooking && (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-2">
+            <div className="w-full max-w-[420px] max-h-[88vh] overflow-y-auto bg-slate-900 border border-emerald-500/40 rounded-3xl p-4 shadow-2xl space-y-3.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                  <CheckCircle2 size={16} className="text-emerald-400" />
+                  <span>إنهاء الخدمة وفتح فاتورة</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setCompletingBooking(null)}
+                  className="text-slate-400 hover:text-white p-1"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3 text-xs space-y-1.5">
+                <p className="text-slate-400 font-bold">العميل: <strong className="text-white">{completingBooking.clientName}</strong></p>
+                <p className="text-[11px] text-slate-400 font-bold">الخدمات المسجلة بالحجز:</p>
+                <div className="flex flex-wrap gap-1">
+                  {(completingBooking.services || []).map((s, i) => (
+                    <span key={i} className="bg-indigo-950/80 text-indigo-200 px-2 py-0.5 rounded-lg text-[11px] font-bold">
+                      {s.serviceName}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Optional Extra Services Added by Barber (Prices hidden!) */}
+              {branchSelectableServices.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-black text-emerald-300 flex items-center gap-1">
+                    <Plus size={13} />
+                    <span>إضافة خدمات إضافية تم تنفيذها (اختياري):</span>
+                  </p>
+
+                  {extraServicesToAdd.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {extraServicesToAdd.map(ex => (
+                        <span
+                          key={ex.serviceId}
+                          onClick={() => setExtraServicesToAdd(prev => prev.filter(x => x.serviceId !== ex.serviceId))}
+                          className="bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold px-2.5 py-1 rounded-xl flex items-center gap-1 cursor-pointer"
+                        >
+                          <span>{ex.serviceName}</span>
+                          <X size={11} />
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="relative">
+                    <Search size={13} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="text"
+                      value={extraServiceSearch}
+                      onChange={e => setExtraServiceSearch(e.target.value)}
+                      placeholder="ابحث لإضافة خدمة إضافية..."
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl pr-8 pl-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                    {filteredExtraServices.map(srv => {
+                      const picked = extraServicesToAdd.some(x => x.serviceId === srv.id);
+                      return (
+                        <button
+                          key={srv.id}
+                          type="button"
+                          onClick={() => toggleExtraService(srv)}
+                          className={`w-full text-right px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                            picked
+                              ? 'bg-emerald-600/25 border border-emerald-500/50 text-emerald-200'
+                              : 'bg-slate-950/70 border border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="truncate">{srv.name}</span>
+                          {picked ? <Check size={14} className="text-emerald-400 shrink-0" /> : <Plus size={14} className="text-slate-500 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmittingComplete}
+                  onClick={handleConfirmCompleteBooking}
+                  className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black py-3 rounded-2xl text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmittingComplete ? (
+                    <RefreshCw size={14} className="animate-spin" />
+                  ) : (
+                    <Check size={15} />
+                  )}
+                  <span>تأكيد الإنهاء وإرسال للكاشير</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompletingBooking(null)}
+                  className="bg-slate-800 text-slate-300 font-bold px-4 py-3 rounded-2xl text-xs cursor-pointer"
+                >
+                  إلغاء
+                </button>
               </div>
             </div>
           </div>
         )}
-      </main>
 
-      {/* MODAL: COMPLETE BOOKING CONFIRMATION */}
-      {completingBookingId && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
-              <CheckCircle2 size={24} />
-            </div>
-
-            <div className="text-center">
-              <h3 className="text-base font-black text-white">تأكيد إنهاء الخدمة</h3>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                هل قمت بإنهاء الخدمة للعميل وترغب في تسجيل الإنجاز واحتساب عمولتك على الفور؟
-              </p>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => handleConfirmComplete(completingBookingId)}
-                className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black py-2.5 rounded-xl text-xs cursor-pointer shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-1.5"
-              >
-                <Check size={14} />
-                <span>نعم، إنهاء الخدمة</span>
-              </button>
-              <button
-                onClick={() => setCompletingBookingId(null)}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-2.5 px-4 rounded-xl text-xs cursor-pointer"
-              >
-                إلغاء
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: ADVANCE PAYMENT FULL DETAILS */}
-      {selectedAdvance && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
-                <Wallet size={16} className="text-amber-400" />
-                <span>تفاصيل السلفة النقدية</span>
-              </h3>
-              <button
-                onClick={() => setSelectedAdvance(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800 text-center">
-                <p className="text-slate-400 font-bold text-[10px]">مبلغ السلفة</p>
-                <p className="text-2xl font-black text-amber-400 font-mono mt-0.5">
-                  {selectedAdvance.amount} {currency}
-                </p>
+        {/* 8. ADVANCE DETAILS MODAL */}
+        {selectedAdvance && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setSelectedAdvance(null)}
+          >
+            <div
+              className="w-full max-w-[360px] bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-3"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <h3 className="font-black text-sm text-white flex items-center gap-1.5">
+                  <Wallet size={15} className="text-amber-400" />
+                  <span>تفاصيل السلفة</span>
+                </h3>
+                <button type="button" onClick={() => setSelectedAdvance(null)} className="text-slate-400">
+                  <X size={16} />
+                </button>
               </div>
-
-              <div className="space-y-2 bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
+              <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800 text-center">
+                <span className="text-[10px] text-slate-400 font-bold block">المبلغ</span>
+                <span className="text-2xl font-black text-amber-400 font-mono">
+                  {selectedAdvance.amount} {currency}
+                </span>
+              </div>
+              <div className="bg-slate-950/60 p-3 rounded-2xl border border-slate-800 text-xs space-y-1.5">
                 <div className="flex justify-between">
-                  <span className="text-slate-400 font-semibold">تاريخ الاستلام:</span>
-                  <span className="text-white font-bold font-mono">{selectedAdvance.date}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400 font-semibold">حالة التسوية:</span>
-                  <span className="text-amber-400 font-bold">تُخصم من راتب الشهر</span>
+                  <span className="text-slate-400">التاريخ:</span>
+                  <span className="text-white font-mono font-bold">{selectedAdvance.date}</span>
                 </div>
                 {selectedAdvance.note && (
-                  <div className="pt-2 border-t border-slate-800">
-                    <span className="text-slate-400 font-semibold block mb-0.5">ملاحظات وسبب السلفة:</span>
+                  <div className="pt-1.5 border-t border-slate-800">
+                    <span className="text-slate-400 block mb-0.5">البيان:</span>
                     <span className="text-slate-200 font-medium">{selectedAdvance.note}</span>
                   </div>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAdvance(null)}
+                className="w-full bg-slate-800 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer"
+              >
+                إغلاق
+              </button>
             </div>
-
-            <button
-              onClick={() => setSelectedAdvance(null)}
-              className="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer"
-            >
-              إغلاق
-            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

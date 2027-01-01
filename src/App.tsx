@@ -41,8 +41,7 @@ import { TipsScreen } from './components/TipsScreen';
 import { FingerprintLogsScreen } from './components/FingerprintLogsScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { LandingPage } from './components/LandingPage';
-import { BarberLoginScreen } from './components/BarberLoginScreen';
-import { BarberPortalScreen } from './components/BarberPortalScreen';
+import { BarberPortalScreen, BarberExtraServiceInput } from './components/BarberPortalScreen';
 import { SaaSProgrammerPortal } from './components/SaaSProgrammerPortal';
 import { ClientReservationPortal } from './components/ClientReservationPortal';
 import { MakeupArtistPortal } from './components/MakeupArtistPortal';
@@ -5066,9 +5065,9 @@ export default function App() {
           }
         }).catch(() => {});
         if (u.role === 'barber' || isBarberRoute || u.screens?.includes('barber_portal')) {
-          DB.fetchBookings(salon.id).then(bList => {
+          DB.loadSectionData('barber_portal', salon.id).then(data => {
             if (tenantEpochRef.current !== loginEpoch) return;
-            if (bList && bList.length > 0) setBookings(bList.map(dbBookingToApp));
+            applySectionData('barber_portal', data);
           }).catch(() => {});
           DB.fetchSalesReturns(salon.id).then(returns => {
             if (tenantEpochRef.current !== loginEpoch) return;
@@ -5102,23 +5101,15 @@ export default function App() {
     }
   };
 
-  // 2. STANDALONE BARBER & TECHNICIAN PORTAL ROUTE (/barber, /staff or barber role)
-  if (isBarberRoute || currentUser?.role === 'barber' || (currentUser?.screens?.includes('barber_portal') && !currentUser?.screens?.includes('*') && currentUser?.screens?.length === 1)) {
-    if (!currentUser || (currentUser.role !== 'barber' && currentUser.role !== 'admin' && currentUser.role !== 'programmer')) {
-      return (
-        <BarberLoginScreen
-          onLoginSuccess={handleApplyLoginSuccess}
-          salonName={settings.salonName}
-          onSwitchToMainApp={() => {
-            window.location.href = '/';
-          }}
-          onSwitchToOwnerPortal={() => {
-            window.location.href = '/owner';
-          }}
-        />
-      );
-    }
-
+  // 2. MOBILE-FIRST BARBER & TECHNICIAN PORTAL (Uses Main LoginScreen ONLY — no separate barber login screen)
+  const isBarberUser = Boolean(
+    currentUser && (
+      currentUser.role === 'barber' ||
+      (currentUser.screens?.includes('barber_portal') && !currentUser.screens?.includes('*') && currentUser.screens?.length === 1) ||
+      (isBarberRoute && (currentUser.role === 'admin' || currentUser.role === 'programmer'))
+    )
+  );
+  if (isBarberUser && currentUser) {
     return (
       <BarberPortalScreen
         settings={settings}
@@ -5127,16 +5118,49 @@ export default function App() {
         bookings={bookings}
         invoices={invoices}
         branches={branches}
-        activeBranchId={activeBranchId}
-        onCompleteBooking={async (bId) => {
-          handleSetBookings((prev: Booking[]) => prev.map(b => b.id === bId ? { ...b, status: 'completed' } : b));
+        activeBranchId={currentUser.branchId || activeBranchId}
+        clients={clients}
+        services={services}
+        fingerprintLogs={fingerprintLogs}
+        tips={tips}
+        onRefreshData={async () => {
+          const sId = settings.salonId || currentUser.salonId;
+          if (!sId) return;
+          try {
+            const data = await DB.loadSectionData('barber_portal', sId);
+            applySectionData('barber_portal', data);
+          } catch (err) {
+            console.warn('Barber portal refresh failed:', err);
+          }
+        }}
+        onCompleteBooking={async (bId: string, extraServices?: BarberExtraServiceInput[]) => {
           const targetB = bookings.find(b => b.id === bId);
-          if (targetB) {
-            try {
-              await completeBookingAndCreateHeldInvoice(targetB, settings.salonId, activeBranchId, clients);
-            } catch (err) {
-              console.warn('Error completing booking from App:', err);
-            }
+          if (!targetB) return;
+
+          const matchedEmp = employees.find(e => e.id === currentUser.employeeId || e.userId === currentUser.id);
+          const extraMapped = (extraServices || []).map(ex => ({
+            serviceId: ex.serviceId,
+            serviceName: ex.serviceName,
+            technicianId: matchedEmp?.id || currentUser.employeeId || 'any',
+            technicianName: matchedEmp?.name || currentUser.name || '',
+            price: ex.price,
+            durationMinutes: ex.durationMinutes || 30
+          }));
+
+          const updatedServices = [...(targetB.services || []), ...extraMapped];
+          const updatedTotal = updatedServices.reduce((sum, s: any) => sum + (Number(s.price) || 0) * Math.max(1, Number(s.quantity) || 1), 0);
+          const updatedBooking: Booking = {
+            ...targetB,
+            services: updatedServices,
+            totalAmount: updatedTotal > 0 ? updatedTotal : targetB.totalAmount,
+            status: 'completed'
+          };
+
+          handleSetBookings((prev: Booking[]) => prev.map(b => b.id === bId ? updatedBooking : b));
+          try {
+            await completeBookingAndCreateHeldInvoice(updatedBooking, settings.salonId, currentUser.branchId || activeBranchId, clients);
+          } catch (err) {
+            console.warn('Error completing booking from BarberPortal:', err);
           }
         }}
         onLogout={() => {
