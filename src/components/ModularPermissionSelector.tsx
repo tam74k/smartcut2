@@ -23,6 +23,11 @@ export interface SystemModule {
 }
 
 export const NEW_PERMISSIONS: Record<string, { label: string; badgeClass: string; desc: string }> = {
+  pos_edit_client_basic: {
+    label: 'جديد: تعديل اسم وهاتف العميل في الفاتورة فقط',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300 font-extrabold',
+    desc: 'السماح بتعديل اسم ورقم هاتف العميل المختار حالياً في نقطة البيع دون الاطلاع على باقي العملاء'
+  },
   manage_invoices_edit: {
     label: 'جديد: تعديل الفواتير (POS)',
     badgeClass: 'bg-amber-100 text-amber-900 border-amber-300 font-extrabold',
@@ -131,6 +136,7 @@ export const SYSTEM_MODULES: SystemModule[] = [
     actionIds: [
       'pos_discount',
       'pos_custom_price',
+      'pos_edit_client_basic',
       'pos_void',
       'pos_reprint',
       'sales_return',
