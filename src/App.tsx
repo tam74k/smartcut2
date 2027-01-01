@@ -4904,13 +4904,13 @@ export default function App() {
           SubscriptionService.saveSalons(dbSalons);
         }
       } else if (targetSalonId) {
-        // جلب بيانات الصالون الخاص بالمستخدم فقط بالتوازي التام (بدون جلب صالونات أخرى)
+        // جلب بيانات الصالون الأساسية الخفيفة بالتوازي التام للدخول الفوري (بدون حجز الدخول بانتظار كامل جداول العملاء والمنتجات)
         try { localStorage.setItem('smartcut_active_salon_id', targetSalonId); } catch {}
-        const [fetchedSalon, fetchedSettings, fetchedBranches, fetchedEssential] = await Promise.all([
+        const essentialPromise = DB.loadEssentialData(targetSalonId).catch(() => null);
+        const [fetchedSalon, fetchedSettings, fetchedBranches] = await Promise.all([
           DB.fetchSalonById(targetSalonId).catch(() => null),
           customSettings ? Promise.resolve(customSettings) : DB.fetchSettings(targetSalonId).catch(() => null),
-          DB.fetchBranches(targetSalonId).catch(() => []),
-          DB.loadEssentialData(targetSalonId).catch(() => null)
+          DB.fetchBranches(targetSalonId).catch(() => [])
         ]);
         if (tenantEpochRef.current !== loginEpoch) return;
 
@@ -4925,7 +4925,20 @@ export default function App() {
         };
         dbSettings = fetchedSettings;
         dbBranches = fetchedBranches || [];
-        essentialData = fetchedEssential;
+
+        // تطبيق الكتالوج والعملاء والموظفين فور جاهزية essentialPromise في الخلفية بدون تأخير شاشة الدخول
+        essentialPromise.then(ed => {
+          if (!ed || tenantEpochRef.current !== loginEpoch) return;
+          const validCats = ed.categories || [];
+          setCategories(validCats.length ? validCats : [{ id: 'all', name: 'الكل' }]);
+          setServices(ed.services ? ed.services.map(dbServiceToApp) : []);
+          setEmployees(ed.employees ? ed.employees.map(dbEmployeeToApp) : []);
+          setClients(ed.clients ? ed.clients.map(dbClientToApp) : []);
+          setProducts(ed.products ? ed.products.map(dbProductToApp) : []);
+          loadedSectionsRef.current.add('pos');
+          loadedSectionsRef.current.add('services');
+          loadedSectionsRef.current.add('products');
+        });
       } else {
         const dbSalons = await DB.fetchSalons();
         if (tenantEpochRef.current !== loginEpoch) return;
@@ -4933,12 +4946,24 @@ export default function App() {
         salon = salons.find(s => (u.email && s.email === u.email)) || null;
         if (salon?.id) {
           try { localStorage.setItem('smartcut_active_salon_id', salon.id); } catch {}
-          [dbSettings, dbBranches, essentialData] = await Promise.all([
+          const essentialPromise = DB.loadEssentialData(salon.id).catch(() => null);
+          [dbSettings, dbBranches] = await Promise.all([
             customSettings ? Promise.resolve(customSettings) : DB.fetchSettings(salon.id).catch(() => null),
-            DB.fetchBranches(salon.id).catch(() => []),
-            DB.loadEssentialData(salon.id).catch(() => null)
+            DB.fetchBranches(salon.id).catch(() => [])
           ]);
           if (tenantEpochRef.current !== loginEpoch) return;
+          essentialPromise.then(ed => {
+            if (!ed || tenantEpochRef.current !== loginEpoch) return;
+            const validCats = ed.categories || [];
+            setCategories(validCats.length ? validCats : [{ id: 'all', name: 'الكل' }]);
+            setServices(ed.services ? ed.services.map(dbServiceToApp) : []);
+            setEmployees(ed.employees ? ed.employees.map(dbEmployeeToApp) : []);
+            setClients(ed.clients ? ed.clients.map(dbClientToApp) : []);
+            setProducts(ed.products ? ed.products.map(dbProductToApp) : []);
+            loadedSectionsRef.current.add('pos');
+            loadedSectionsRef.current.add('services');
+            loadedSectionsRef.current.add('products');
+          });
         }
       }
 

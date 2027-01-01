@@ -182,23 +182,7 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
     setIsLoading(true);
     try {
       const user = await AuthService.loginAsync(username, password);
-      setIsLoading(false);
       if (user) {
-        // Automatically identify salon and branches from Database / SubscriptionService
-        const dbSalons = await DB.fetchSalons();
-        const salons = (dbSalons && dbSalons.length > 0) ? dbSalons : SubscriptionService.getSalons();
-        const salon = user.salonId 
-          ? (salons.find(s => s.id === user.salonId || s.code === (user as any).salonCode) || (user.salonId ? { id: user.salonId, name: (user as any).salonName || 'صالون', code: (user as any).salonCode || 'SC-01', phone: user.phone || '', country: 'المملكة العربية السعودية', currency: 'SAR', isActive: true } as any : null))
-          : (salons.find(s => 
-              (user.email && s.email?.toLowerCase() === user.email?.toLowerCase()) || 
-              (user.phone && s.phone && s.phone.replace(/\D/g, '') === user.phone.replace(/\D/g, '')) ||
-              (s.name && user.name && s.name.toLowerCase().includes(user.name.toLowerCase()))
-            ) || null);
-        
-        const dbBranches = salon?.id ? await DB.fetchBranches(salon.id) : [];
-        const sBranches = (dbBranches && dbBranches.length > 0) ? dbBranches : (salon?.id ? SubscriptionService.getBranches(salon.id) : []);
-        const chosenBranch = (user.branchId && sBranches.find(b => b.id === user.branchId)) || sBranches.find(b => b.isMain) || sBranches[0] || (user.branchId ? { id: user.branchId, salonId: salon?.id, name: 'الفرع الرئيسي', code: 'B01', isMain: true, isActive: true, status: 'active' } as any : undefined);
-
         // تنظيف أي مخلفات لكود صالون أو فرع قديم من التخزين المحلي لمنع التداخل بين الصالونات
         try {
           localStorage.removeItem('smartcut_registered_salon_code');
@@ -206,64 +190,16 @@ export function LoginScreen({ onLoginSuccess, settings, onOpenSaaSAdmin, initial
           localStorage.removeItem('smartcut_kiosk_is_locked');
         } catch {}
 
-        let customSettings: AppSettings | undefined = undefined;
-        if (salon) {
-          // Check if custom app_settings exists in DB
-          const dbSettings = await DB.fetchSettings(salon.id);
-          const countryMeta = COUNTRY_CURRENCY_MAP[salon.country] || { currency: 'SAR', tax: 15 };
-
-          if (dbSettings) {
-            customSettings = {
-              ...dbSettings,
-              salonId: salon.id,
-              salonCode: salon.code,
-              branchId: chosenBranch?.id,
-              branchCode: chosenBranch?.code,
-              salonName: (dbSettings.salonName && dbSettings.salonName !== 'صالون سمارت كت') ? dbSettings.salonName : (salon.name || dbSettings.salonName || 'الصالون'),
-              logoUrl: (dbSettings.logoUrl !== undefined && dbSettings.logoUrl !== null) ? dbSettings.logoUrl : (salon.logoUrl || '')
-            };
-          } else {
-            customSettings = {
-              salonId: salon.id,
-              salonCode: salon.code,
-              branchId: chosenBranch?.id,
-              branchCode: chosenBranch?.code,
-              salonName: salon.name,
-              taxNumber: salon.taxNumber || '300000000000003',
-              commercialReg: salon.commercialReg || '1010000000',
-              vatEnabled: countryMeta.tax > 0,
-              vatRate: countryMeta.tax,
-              currency: salon.currency || countryMeta.currency,
-              country: salon.country,
-              phone: chosenBranch?.phone || salon.phone,
-              address: chosenBranch?.address || salon.country,
-              logoUrl: salon.logoUrl || '',
-              treasuries: DEFAULT_INITIAL_TREASURIES,
-              printerName: 'طابعة الكاشير',
-              paperSize: '80mm',
-              printAutomatically: false,
-              zatcaEnabled: !!(salon.country && /السعودية|saudi/i.test(salon.country)),
-              receiptHeaderNote: `أهلاً بكم في ${salon.name}`,
-              receiptFooterNote: 'شكراً لزيارتكم ونسعد بخدمتكم دائماً',
-              expenseCategories: ['إيجار', 'كهرباء ومياه', 'صيانة ومطبوعات', 'أدوات ومستهلكات', 'ضيافة ونظافة', 'أخرى'],
-              bookingNotes: 'يرجى الحضور قبل الموعد بـ 10 دقائق',
-              evolutionInstanceName: chosenBranch?.evolutionInstanceName || salon.evolutionInstanceName
-            };
-            try {
-              await DB.saveSettings(salon.id, customSettings);
-            } catch (saveErr) {
-              console.warn('Auto-save settings error in login:', saveErr);
-            }
-          }
-        }
         AuthService.setRememberMe(rememberMe);
-        onLoginSuccess(user, customSettings, chosenBranch);
+        // التمرير المباشر لـ handleApplyLoginSuccess بدون جلب مكرر للصالونات والفروع والإعدادات بالتسلسل
+        await Promise.resolve(onLoginSuccess(user));
       } else {
         setError('اسم المستخدم / البريد الإلكتروني أو كلمة المرور غير صحيحة');
       }
     } catch (err: any) {
-      setIsLoading(false);
       setError('حدث خطأ أثناء الاتصال بقاعدة البيانات للتحقق من تسجيل الدخول');
+    } finally {
+      setIsLoading(false);
     }
   };
 
