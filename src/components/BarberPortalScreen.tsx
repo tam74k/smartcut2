@@ -247,9 +247,14 @@ export function BarberPortalScreen({
   }, [bookings, currentEmployee, isIsolatedEmpty, activeBranch?.id]);
 
   const todayBookings = useMemo(() => {
+    const rank = (st?: string) => (st === 'completed' || st === 'cancelled' ? 1 : 0);
     return myBookings
       .filter(b => b.date === todayStr)
-      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+      .sort((a, b) => {
+        const rDiff = rank(a.status) - rank(b.status);
+        if (rDiff !== 0) return rDiff;
+        return (a.time || '').localeCompare(b.time || '');
+      });
   }, [myBookings, todayStr]);
 
   const upcomingBookings = useMemo(() => {
@@ -940,118 +945,58 @@ export function BarberPortalScreen({
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-1.5">
                   {visibleBookings.map(b => {
-                    const isToday = b.date === todayStr;
                     const isCompleted = b.status === 'completed';
                     const isCancelled = b.status === 'cancelled';
-                    const canFinish = isToday && !isCompleted && !isCancelled;
-                    const matchedClient = findClientForBooking(b);
-                    const hasPrefs = Boolean(
-                      matchedClient?.preferences?.hairStyleNotes ||
-                      matchedClient?.preferences?.beardStyleNotes ||
-                      matchedClient?.preferences?.shavingMethod ||
-                      matchedClient?.preferences?.skinSensitivities ||
-                      matchedClient?.preferences?.favoriteBeverage ||
-                      matchedClient?.preferences?.generalNotes ||
-                      matchedClient?.notes
-                    );
+                    const showDate = bookingScope !== 'today';
 
                     return (
                       <div
                         key={b.id}
                         onClick={() => setSelectedBookingDetail(b)}
-                        className={`bg-slate-900 border rounded-3xl p-3.5 shadow-lg transition-all cursor-pointer active:scale-[0.99] ${
+                        className={`bg-slate-900 border rounded-2xl px-3 py-2.5 shadow-sm transition-all cursor-pointer active:scale-[0.99] flex items-center justify-between gap-2 ${
                           isCompleted
-                            ? 'border-slate-800/80 opacity-80'
-                            : isToday
-                            ? 'border-indigo-500/40 hover:border-indigo-400'
+                            ? 'border-slate-800/70 opacity-65'
+                            : isCancelled
+                            ? 'border-rose-900/50 opacity-60'
+                            : bookingScope === 'today'
+                            ? 'border-indigo-500/35 hover:border-indigo-400'
                             : 'border-slate-800 hover:border-slate-700'
                         }`}
                       >
-                        {/* Top Row: Client Name (NO PHONE!) + Status */}
-                        <div className="flex items-start justify-between gap-2 mb-2.5">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <User size={14} className="text-indigo-400 shrink-0" />
-                              <h3 className="font-black text-sm text-white truncate">{b.clientName || 'عميل'}</h3>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                              {b.queueNumber && (
-                                <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono flex items-center gap-1">
-                                  <Ticket size={10} />
-                                  <span>دور B-{b.queueNumber}</span>
-                                </span>
-                              )}
-                              {hasPrefs && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                  تفضيلات مسجلة
-                                </span>
-                              )}
-                              {b.referencePhotoUrl && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30 flex items-center gap-1">
-                                  <ImageIcon size={10} />
-                                  <span>صورة مرفقة</span>
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {renderBookingStatusBadge(b.status)}
-                        </div>
-
-                        {/* Clear Date & Time Strip */}
-                        <div className="flex items-center justify-between bg-slate-950/80 border border-slate-800 rounded-2xl px-3 py-2 mb-2.5 text-xs">
-                          <span className="flex items-center gap-1.5 font-mono font-bold text-slate-200">
-                            <Calendar size={13} className="text-indigo-400" />
-                            <span>{b.date}</span>
-                          </span>
-                          <span className="flex items-center gap-1.5 font-mono font-black text-amber-400">
-                            <Clock size={13} />
-                            <span>{b.time}</span>
-                          </span>
-                        </div>
-
-                        {/* Services Badges (NO PRICES!) */}
-                        <div className="flex flex-wrap gap-1.5 mb-2.5">
-                          {(b.services || []).map((s, idx) => (
-                            <span
-                              key={idx}
-                              className="bg-indigo-950/70 border border-indigo-800/50 text-indigo-200 text-[11px] px-2.5 py-1 rounded-xl font-bold flex items-center gap-1"
-                            >
-                              <Scissors size={10} className="text-indigo-400" />
-                              <span>{s.serviceName}</span>
+                        {/* Right side: Time (+ Date in upcoming/past) + Client Name */}
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl px-2 py-1 text-center shrink-0">
+                            <span className="font-mono font-black text-[11px] text-amber-400 block leading-none">
+                              {b.time || '--:--'}
                             </span>
-                          ))}
+                            {showDate && (
+                              <span className="font-mono text-[9px] text-slate-400 block mt-0.5 leading-none">
+                                {b.date}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="font-black text-xs text-white truncate">{b.clientName || 'عميل'}</h3>
+                              {renderBookingStatusBadge(b.status)}
+                            </div>
+                          </div>
                         </div>
 
-                        {/* Footer: Tap hint or Finish button (TODAY ONLY, non-completed) */}
-                        {canFinish ? (
-                          <div className="flex items-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setExtraServicesToAdd([]);
-                                setExtraServiceSearch('');
-                                setCompletingBooking(b);
-                              }}
-                              className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-2.5 px-3 rounded-2xl text-xs shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <CheckCircle2 size={15} />
-                              <span>إنهاء الخدمة وفتح فاتورة</span>
-                            </button>
-                          </div>
-                        ) : isCompleted ? (
-                          <div className="text-center py-1.5 text-[11px] text-emerald-400 font-bold bg-emerald-950/30 border border-emerald-800/40 rounded-2xl flex items-center justify-center gap-1.5">
-                            <Lock size={11} />
-                            <span>حجز منفذ (مغلق غير قابل للتعديل)</span>
-                          </div>
-                        ) : (
-                          <div className="text-center text-[10px] text-slate-500 font-bold pt-0.5">
-                            اضغط لعرض طلبات وتفضيلات العميل
-                          </div>
-                        )}
+                        {/* Left side: View button ONLY */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedBookingDetail(b);
+                          }}
+                          className="shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/40 transition-colors cursor-pointer"
+                        >
+                          عرض
+                        </button>
                       </div>
                     );
                   })}
@@ -1581,25 +1526,41 @@ export function BarberPortalScreen({
                 })()}
               </div>
 
-              {/* Action Button inside Detail Sheet (TODAY ONLY & non-completed) */}
-              {selectedBookingDetail.date === todayStr &&
-                selectedBookingDetail.status !== 'completed' &&
-                selectedBookingDetail.status !== 'cancelled' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = selectedBookingDetail;
-                      setSelectedBookingDetail(null);
-                      setExtraServicesToAdd([]);
-                      setExtraServiceSearch('');
-                      setCompletingBooking(target);
-                    }}
-                    className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black py-3 rounded-2xl text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <CheckCircle2 size={16} />
-                    <span>إنهاء الخدمة وفتح فاتورة للعميل</span>
-                  </button>
-                )}
+              {/* Footer Actions inside Detail Sheet: Finish (TODAY ONLY & non-completed) + Explicit Close button */}
+              <div className="flex items-center gap-2 pt-1">
+                {selectedBookingDetail.date === todayStr &&
+                  selectedBookingDetail.status !== 'completed' &&
+                  selectedBookingDetail.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedBookingDetail;
+                        setSelectedBookingDetail(null);
+                        setExtraServicesToAdd([]);
+                        setExtraServiceSearch('');
+                        setCompletingBooking(target);
+                      }}
+                      className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3 rounded-2xl text-xs shadow-lg flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 size={15} />
+                      <span>إنهاء الخدمة وفتح فاتورة</span>
+                    </button>
+                  )}
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedBookingDetail(null)}
+                  className={`${
+                    selectedBookingDetail.date === todayStr &&
+                    selectedBookingDetail.status !== 'completed' &&
+                    selectedBookingDetail.status !== 'cancelled'
+                      ? 'px-5'
+                      : 'w-full'
+                  } bg-slate-800 hover:bg-slate-700 text-slate-200 font-black py-3 rounded-2xl text-xs cursor-pointer transition-colors`}
+                >
+                  إغلاق
+                </button>
+              </div>
             </div>
           </div>
         )}
