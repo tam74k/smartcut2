@@ -22,6 +22,7 @@ import {
   isStaffAvailableAtTime, generateSalonTimeSlots, isStaffBookedAtSlot,
   getSlotIntervalMinutes, getEffectiveBlockedMinutes, timeSlotToMinutes
 } from '../utils/bookingAvailability';
+import { getSalonTimezone, utcToSalonLocal, localSalonTimeToUtcIso } from '../utils/timezone';
 
 interface ClientReservationPortalProps {
   settings: AppSettings;
@@ -453,10 +454,61 @@ export function ClientReservationPortal({
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
-  // Selected Date & Staff
+  // Salon Country IANA Timezone (never UTC!)
+  const salonTz = useMemo(() => {
+    return getSalonTimezone(
+      {
+        timezone: effectiveSettings.timezone,
+        country: salonInfo.country || effectiveSettings.country || settings.country,
+        currency: salonInfo.currency || effectiveSettings.currency || settings.currency
+      },
+      activeBranch
+    );
+  }, [effectiveSettings.timezone, effectiveSettings.country, effectiveSettings.currency, salonInfo.country, salonInfo.currency, settings.country, settings.currency, activeBranch]);
+
+  const salonTodayStr = useMemo(() => utcToSalonLocal(new Date(), salonTz).dateStr, [salonTz]);
+
+  // Helper to display any booking date/time strictly in the salon's country timezone (never UTC)
+  const formatBookingDateTime = (rawDate?: string, rawTime?: string): { date: string; time: string } => {
+    let dateStr = (rawDate || '').trim();
+    let timeStr = (rawTime || '').trim();
+
+    if (dateStr.includes('T') && (dateStr.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(dateStr))) {
+      const conv = utcToSalonLocal(dateStr, salonTz);
+      dateStr = conv.dateStr;
+      if (!timeStr) timeStr = conv.formattedArabic;
+    } else if (dateStr.includes('T')) {
+      dateStr = dateStr.split('T')[0];
+    } else if (dateStr.includes(' ')) {
+      dateStr = dateStr.split(' ')[0];
+    }
+
+    if (timeStr.includes('T') && (timeStr.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(timeStr))) {
+      timeStr = utcToSalonLocal(timeStr, salonTz).formattedArabic;
+    } else if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(timeStr)) {
+      const [hRaw, mRaw] = timeStr.split(':').map(Number);
+      if (!isNaN(hRaw) && !isNaN(mRaw)) {
+        const period = hRaw >= 12 ? 'م' : 'ص';
+        const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+        timeStr = `${String(h12).padStart(2, '0')}:${String(mRaw).padStart(2, '0')} ${period}`;
+      }
+    }
+
+    return { date: dateStr, time: timeStr || '--:--' };
+  };
+
+  // Selected Date & Staff (strictly initialized to Salon Country Today, never UTC)
   const [selectedDate, setSelectedDate] = useState<string>(() => {
-    return new Date().toISOString().split('T')[0];
+    const initTz = getSalonTimezone(settings, activeBranch);
+    return utcToSalonLocal(new Date(), initTz).dateStr;
   });
+
+  // Keep selectedDate synced if salon timezone resolves after async salon fetch and date was in the past
+  useEffect(() => {
+    if (selectedDate < salonTodayStr) {
+      setSelectedDate(salonTodayStr);
+    }
+  }, [salonTodayStr]);
   const [selectedStaffId, setSelectedStaffId] = useState<string>('any'); // 'any' or employeeId
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [bookingNotes, setBookingNotes] = useState<string>('');
@@ -685,21 +737,21 @@ export function ClientReservationPortal({
     return selectedServicesList.reduce((sum, s) => sum + (s.durationMinutes || 30), 0);
   }, [selectedServicesList]);
 
-  // Generate Available Dates (Next 14 Days)
+  // Generate Available Dates (Next 14 Days strictly in Salon Country Timezone — NEVER UTC)
   const availableDates = useMemo(() => {
     const dates = [];
-    const today = new Date();
+    const [baseY, baseM, baseD] = salonTodayStr.split('-').map(Number);
+    const noonBaseUtc = Date.UTC(baseY, baseM - 1, baseD, 12, 0, 0);
     for (let i = 0; i < 14; i++) {
-      const d = new Date(today);
-      d.setDate(today.getDate() + i);
-      const iso = d.toISOString().split('T')[0];
-      const dayName = d.toLocaleDateString('ar-SA', { weekday: 'short' });
-      const dayNum = d.getDate();
-      const monthName = d.toLocaleDateString('ar-SA', { month: 'short' });
+      const d = new Date(noonBaseUtc + i * 86400000);
+      const iso = utcToSalonLocal(d, salonTz).dateStr;
+      const dayName = d.toLocaleDateString('ar-SA', { weekday: 'short', timeZone: salonTz });
+      const dayNum = Number(iso.split('-')[2]);
+      const monthName = d.toLocaleDateString('ar-SA', { month: 'short', timeZone: salonTz });
       dates.push({ iso, dayName, dayNum, monthName, isToday: i === 0, isTomorrow: i === 1 });
     }
     return dates;
-  }, []);
+  }, [salonTodayStr, salonTz]);
 
   // Check if selected date is fully blocked by administration
   const isSelectedDateBlocked = useMemo(() => {
@@ -904,9 +956,8 @@ export function ClientReservationPortal({
     onSaveBooking(newBooking);
     setCompletedBookingResult(newBooking);
 
-    // 2. إدراج الحجز في شاشة المناداة إذا كان الحجز بتاريخ اليوم فقط (وبدون فتح أي فاتورة معلقة نهائياً)
-    const todayDateStr = new Date().toISOString().split('T')[0];
-    if (selectedDate === todayDateStr) {
+    // 2. إدراج الحجز في شاشة المناداة إذا كان الحجز بتاريخ اليوم بتوقيت دولة الصالون (وبدون فتح أي فاتورة معلقة نهائياً)
+    if (selectedDate === salonTodayStr) {
       try {
         await QueueService.createTicketFromBooking({
           booking: newBooking,
@@ -946,17 +997,18 @@ export function ClientReservationPortal({
     setCurrentStep(1);
   };
 
-  // Check if client is allowed to self-cancel a booking based on salon's clientCancelMinHours policy
+  // Check if client is allowed to self-cancel a booking based on salon's clientCancelMinHours policy (strictly in Salon Country Timezone)
   const canClientCancelBooking = (b: Booking): { allowed: boolean; reason?: string } => {
     if (b.status !== 'pending' && b.status !== 'confirmed') return { allowed: false };
     const minHours = Number(effectiveSettings.bookingRules?.clientCancelMinHours ?? 2);
     if (minHours <= 0) return { allowed: true };
     try {
-      const parts = (b.date || '').split('-').map(Number);
-      if (parts.length !== 3) return { allowed: true };
+      const norm = formatBookingDateTime(b.date, b.time);
       const slotMin = timeSlotToMinutes(b.time || '12:00');
-      const bookingDateObj = new Date(parts[0], parts[1] - 1, parts[2], Math.floor(slotMin / 60), slotMin % 60, 0);
-      const diffHours = (bookingDateObj.getTime() - Date.now()) / (1000 * 60 * 60);
+      const hhmm = `${String(Math.floor(slotMin / 60)).padStart(2, '0')}:${String(slotMin % 60).padStart(2, '0')}`;
+      const bookingUtcIso = localSalonTimeToUtcIso(norm.date, hhmm, salonTz);
+      const bookingMs = new Date(bookingUtcIso).getTime();
+      const diffHours = (bookingMs - Date.now()) / (1000 * 60 * 60);
       if (diffHours < minHours) {
         return { allowed: false, reason: `الإلغاء متاح قبل الموعد بـ ${minHours} ساعة على الأقل` };
       }
@@ -978,16 +1030,22 @@ export function ClientReservationPortal({
     return Array.from(byId.values());
   }, [effectiveSettings.visitEvaluations, settings.visitEvaluations, localEvaluations]);
 
-  // Client's My Bookings List
+  // Client's My Bookings List (normalized strictly to Salon Country Timezone)
   const myBookingsList = useMemo(() => {
     if (!currentClient) return [];
-    return bookings.filter(b => {
-      const matchPhone = currentClient.phone && b.phone && b.phone.trim() === currentClient.phone.trim();
-      const matchEmail = currentClient.email && b.customerEmail && b.customerEmail.trim().toLowerCase() === currentClient.email.trim().toLowerCase();
-      const matchName = b.clientName && b.clientName.trim().toLowerCase() === currentClient.name.trim().toLowerCase();
-      return matchPhone || matchEmail || matchName;
-    }).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  }, [bookings, currentClient]);
+    return bookings
+      .filter(b => {
+        const matchPhone = currentClient.phone && b.phone && b.phone.trim() === currentClient.phone.trim();
+        const matchEmail = currentClient.email && b.customerEmail && b.customerEmail.trim().toLowerCase() === currentClient.email.trim().toLowerCase();
+        const matchName = b.clientName && b.clientName.trim().toLowerCase() === currentClient.name.trim().toLowerCase();
+        return matchPhone || matchEmail || matchName;
+      })
+      .map(b => {
+        const norm = formatBookingDateTime(b.date, b.time);
+        return { ...b, date: norm.date, time: norm.time };
+      })
+      .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  }, [bookings, currentClient, salonTz]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 font-sans pb-24 select-none" dir="rtl">

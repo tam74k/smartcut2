@@ -15,7 +15,7 @@ import {
 import { calculateEmployeeCommission, getCommissionModelLabel } from '../utils/commissionHelper';
 import { calculateEmployeeTargetCommission } from '../utils/targetCalculationHelper';
 import { getFingerprintProcessedDate } from '../services/db';
-import { getTodayLocalDateStr } from '../utils/timezone';
+import { getSalonTimezone, utcToSalonLocal } from '../utils/timezone';
 
 export interface BarberExtraServiceInput {
   serviceId: string;
@@ -45,15 +45,52 @@ type BarberTab = 'bookings' | 'earnings' | 'attendance';
 type BookingTimeScope = 'today' | 'upcoming' | 'past';
 type DatePreset = 'this_month' | 'today' | 'last_month' | 'custom';
 
-function getMonthBounds(offsetMonths = 0): { start: string; end: string } {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = now.getMonth() + offsetMonths;
-  const first = new Date(y, m, 1);
-  const last = new Date(y, m + 1, 0);
+function getMonthBoundsFromDateStr(baseDateStr: string, offsetMonths = 0): { start: string; end: string } {
+  const parts = (baseDateStr || '').split('-').map(Number);
+  const baseY = parts.length === 3 && !isNaN(parts[0]) ? parts[0] : new Date().getFullYear();
+  const baseM = parts.length === 3 && !isNaN(parts[1]) ? parts[1] - 1 : new Date().getMonth();
+  const first = new Date(baseY, baseM + offsetMonths, 1);
+  const last = new Date(baseY, baseM + offsetMonths + 1, 0);
   const fmt = (d: Date) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   return { start: fmt(first), end: fmt(last) };
+}
+
+/**
+ * Normalize booking date & time strictly in the salon's country timezone (never UTC).
+ * - If date is an ISO UTC timestamp (e.g. "2026-12-30T22:00:00.000Z"), converts it to salonTz wall-clock.
+ * - Formats 24h HH:mm into clean Arabic 12h (e.g. "14:30" -> "02:30 م") while preserving already-formatted 12h labels.
+ */
+function normalizeBookingDateTime(
+  rawDate?: string,
+  rawTime?: string,
+  salonTz: string = 'Africa/Cairo'
+): { date: string; time: string } {
+  let dateStr = (rawDate || '').trim();
+  let timeStr = (rawTime || '').trim();
+
+  if (dateStr.includes('T') && (dateStr.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(dateStr))) {
+    const conv = utcToSalonLocal(dateStr, salonTz);
+    dateStr = conv.dateStr;
+    if (!timeStr) timeStr = conv.formattedArabic;
+  } else if (dateStr.includes('T')) {
+    dateStr = dateStr.split('T')[0];
+  } else if (dateStr.includes(' ')) {
+    dateStr = dateStr.split(' ')[0];
+  }
+
+  if (timeStr.includes('T') && (timeStr.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(timeStr))) {
+    timeStr = utcToSalonLocal(timeStr, salonTz).formattedArabic;
+  } else if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(timeStr)) {
+    const [hRaw, mRaw] = timeStr.split(':').map(Number);
+    if (!isNaN(hRaw) && !isNaN(mRaw)) {
+      const period = hRaw >= 12 ? 'م' : 'ص';
+      const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+      timeStr = `${String(h12).padStart(2, '0')}:${String(mRaw).padStart(2, '0')} ${period}`;
+    }
+  }
+
+  return { date: dateStr, time: timeStr || '--:--' };
 }
 
 function extractTimeHHMM(ts?: string): string | null {
@@ -122,8 +159,10 @@ export function BarberPortalScreen({
   onRefreshData,
   onLogout
 }: BarberPortalScreenProps) {
-  const todayStr = getTodayLocalDateStr();
-  const initialMonth = useMemo(() => getMonthBounds(0), []);
+  const activeBranch = branches.find(b => b.id === (currentUser.branchId || activeBranchId)) || branches[0];
+  const salonTz = useMemo(() => getSalonTimezone(settings, activeBranch), [settings, activeBranch]);
+  const todayStr = useMemo(() => utcToSalonLocal(new Date(), salonTz).dateStr, [salonTz]);
+  const initialMonth = useMemo(() => getMonthBoundsFromDateStr(todayStr, 0), [todayStr]);
 
   // 3 Clean Mobile Bottom Tabs (Bookings is priority #1 default)
   const [activeTab, setActiveTab] = useState<BarberTab>('bookings');
@@ -149,7 +188,6 @@ export function BarberPortalScreen({
   const prevTodayBookingIdsRef = useRef<Set<string> | null>(null);
 
   const currency = settings.currency || 'EGP';
-  const activeBranch = branches.find(b => b.id === (currentUser.branchId || activeBranchId)) || branches[0];
 
   // 1. STRICT EMPLOYEE ISOLATION (Match ONLY logged-in barber)
   const currentEmployee = useMemo(() => {
@@ -198,11 +236,11 @@ export function BarberPortalScreen({
   const applyDatePreset = (preset: DatePreset) => {
     setDatePreset(preset);
     if (preset === 'this_month') {
-      const b = getMonthBounds(0);
+      const b = getMonthBoundsFromDateStr(todayStr, 0);
       setStartDate(b.start);
       setEndDate(b.end);
     } else if (preset === 'last_month') {
-      const b = getMonthBounds(-1);
+      const b = getMonthBoundsFromDateStr(todayStr, -1);
       setStartDate(b.start);
       setEndDate(b.end);
     } else if (preset === 'today') {
@@ -231,20 +269,25 @@ export function BarberPortalScreen({
     return () => clearInterval(interval);
   }, [onRefreshData]);
 
-  // 2. MY BOOKINGS (Scoped to this technician & branch)
+  // 2. MY BOOKINGS (Scoped to this technician & branch, normalized strictly to Salon Country Timezone)
   const myBookings = useMemo(() => {
     if (isIsolatedEmpty) return [];
     const empNameLower = (currentEmployee.name || '').trim().toLowerCase();
-    return bookings.filter(b => {
-      if (activeBranch?.id && b.branchId && b.branchId !== activeBranch.id) return false;
-      const byService = b.services?.some(s =>
-        (s.technicianId && s.technicianId === currentEmployee.id) ||
-        (!s.technicianId && s.technicianName && s.technicianName.trim().toLowerCase() === empNameLower)
-      );
-      const byBookingEmp = (b as any).employeeId === currentEmployee.id;
-      return Boolean(byService || byBookingEmp);
-    });
-  }, [bookings, currentEmployee, isIsolatedEmpty, activeBranch?.id]);
+    return bookings
+      .filter(b => {
+        if (activeBranch?.id && b.branchId && b.branchId !== activeBranch.id) return false;
+        const byService = b.services?.some(s =>
+          (s.technicianId && s.technicianId === currentEmployee.id) ||
+          (!s.technicianId && s.technicianName && s.technicianName.trim().toLowerCase() === empNameLower)
+        );
+        const byBookingEmp = (b as any).employeeId === currentEmployee.id;
+        return Boolean(byService || byBookingEmp);
+      })
+      .map(b => {
+        const norm = normalizeBookingDateTime(b.date, b.time, salonTz);
+        return { ...b, date: norm.date, time: norm.time };
+      });
+  }, [bookings, currentEmployee, isIsolatedEmpty, activeBranch?.id, salonTz]);
 
   const todayBookings = useMemo(() => {
     const rank = (st?: string) => (st === 'completed' || st === 'cancelled' ? 1 : 0);
@@ -394,7 +437,7 @@ export function BarberPortalScreen({
 
         dayInvs.forEach(inv => {
           const invTime = inv.createdAt
-            ? new Date(inv.createdAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+            ? utcToSalonLocal(inv.createdAt, salonTz).formattedArabic
             : '';
 
           (inv.items || []).forEach((item: any, idx: number) => {
