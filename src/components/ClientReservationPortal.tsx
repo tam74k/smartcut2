@@ -127,6 +127,8 @@ export function ClientReservationPortal({
   const [authError, setAuthError] = useState('');
   const [authSuccessMsg, setAuthSuccessMsg] = useState('');
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+  const [matchedExistingClientName, setMatchedExistingClientName] = useState<string>('');
+  const [isLookingUpClientPhone, setIsLookingUpClientPhone] = useState(false);
   const [usernameAvailability, setUsernameAvailability] = useState<'checking' | 'available' | 'taken' | 'idle'>('idle');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -410,6 +412,58 @@ export function ClientReservationPortal({
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [bookingNotes, setBookingNotes] = useState<string>('');
   const [completedBookingResult, setCompletedBookingResult] = useState<Booking | null>(null);
+
+  // Auto-fetch existing client's name from salon DB when typing phone during first-time registration
+  useEffect(() => {
+    if (authMode !== 'register') {
+      setMatchedExistingClientName('');
+      return;
+    }
+    const cleanDigits = (authForm.phone || '').trim().replace(/\D/g, '');
+    if (cleanDigits.length < 8) {
+      setMatchedExistingClientName('');
+      return;
+    }
+
+    // 1. Instant local match in loaded salon clients
+    const tail9 = cleanDigits.slice(-9);
+    const localMatch = (clients || []).find(c => {
+      const cDigits = (c.phone || '').replace(/\D/g, '');
+      return cDigits === cleanDigits || (tail9.length >= 9 && cDigits.endsWith(tail9));
+    });
+    if (localMatch?.name) {
+      setMatchedExistingClientName(localMatch.name);
+      setAuthForm(prev => (prev.name.trim() ? prev : { ...prev, name: localMatch.name }));
+      return;
+    }
+
+    // 2. Debounced lookup in Supabase clients table for this salon
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsLookingUpClientPhone(true);
+      try {
+        const targetSalonId = salonInfo.id || effectiveSettings.salonId || settings.salonId || '';
+        const found = await DB.findSalonClientByPhone(cleanDigits, targetSalonId);
+        if (!cancelled && found?.name) {
+          setMatchedExistingClientName(found.name);
+          setAuthForm(prev => ({
+            ...prev,
+            name: found.name,
+            email: prev.email || found.email || ''
+          }));
+        } else if (!cancelled) {
+          setMatchedExistingClientName('');
+        }
+      } finally {
+        if (!cancelled) setIsLookingUpClientPhone(false);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [authForm.phone, authMode, clients, salonInfo.id, effectiveSettings.salonId, settings.salonId]);
 
   // Handle New Client Registration (Phone + Password + Name; Country auto-inherited from salon)
   const handleRegister = async (e: React.FormEvent) => {
@@ -1105,9 +1159,46 @@ export function ClientReservationPortal({
               </form>
             )}
 
-            {/* FORM 2: REGISTER (Name + Phone + Password — Country auto-inherited from Salon) */}
+            {/* FORM 2: REGISTER (Phone first -> auto-fetches existing client Name + Password; Country auto-inherited from Salon) */}
             {authMode === 'register' && (
               <form onSubmit={handleRegister} className="space-y-3.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-bold text-slate-300">
+                      رقم الموبايل (يُستخدم لتسجيل الدخول وإشعارات الحجز) *
+                    </label>
+                    {isLookingUpClientPhone && (
+                      <span className="text-[10px] text-amber-400 font-medium">جاري البحث...</span>
+                    )}
+                    {!isLookingUpClientPhone && matchedExistingClientName && (
+                      <span className="text-[10px] text-emerald-400 font-black flex items-center gap-1">
+                        <Check size={11} />
+                        <span>عميل مسجّل بالصالون</span>
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="tel"
+                    value={authForm.phone}
+                    onChange={e => setAuthForm({ ...authForm, phone: e.target.value })}
+                    placeholder="010XXXXXXXX"
+                    required
+                    autoFocus
+                    className={`w-full bg-slate-950 border text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none font-mono transition-all ${
+                      matchedExistingClientName
+                        ? 'border-emerald-500 ring-2 ring-emerald-500/20'
+                        : 'border-slate-800 focus:border-emerald-500'
+                    }`}
+                    dir="ltr"
+                  />
+                  {matchedExistingClientName && (
+                    <div className="mt-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-500/30 text-[11px] text-emerald-300 font-bold flex items-center gap-1.5">
+                      <Sparkles size={12} className="text-emerald-400 shrink-0" />
+                      <span>أهلاً بك يا <strong className="text-white">{matchedExistingClientName}</strong>! تم استدعاء اسمك تلقائياً من سجل الصالون.</span>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">
                     الاسم الكامل *
@@ -1118,23 +1209,7 @@ export function ClientReservationPortal({
                     onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
                     placeholder="مثال: أحمد محمد"
                     required
-                    autoFocus
                     className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
-                    رقم الموبايل (يُستخدم لتسجيل الدخول وإشعارات الحجز) *
-                  </label>
-                  <input
-                    type="tel"
-                    value={authForm.phone}
-                    onChange={e => setAuthForm({ ...authForm, phone: e.target.value })}
-                    placeholder="010XXXXXXXX"
-                    required
-                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 font-mono"
-                    dir="ltr"
                   />
                 </div>
 

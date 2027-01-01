@@ -1891,6 +1891,30 @@ export const DB = {
     return !existing;
   },
 
+  async findSalonClientByPhone(phone: string, salonId?: string): Promise<{ id: string; name: string; phone: string; email?: string } | null> {
+    const cleanDigits = (phone || '').trim().replace(/\D/g, '');
+    if (!cleanDigits || cleanDigits.length < 8) return null;
+    const client = sb();
+    if (!client) return null;
+    try {
+      const validSalonId = salonId ? toSalonUUID(salonId) : '';
+      const tail9 = cleanDigits.slice(-9);
+      let q = client.from('clients').select('id,name,phone,email').ilike('phone', `%${tail9}%`).limit(5);
+      if (validSalonId) {
+        q = q.eq('salon_id', validSalonId);
+      }
+      const { data, error } = await q;
+      if (error || !Array.isArray(data) || data.length === 0) return null;
+      const exact = data.find((r: any) => (r.phone || '').replace(/\D/g, '') === cleanDigits)
+        || data.find((r: any) => (r.phone || '').replace(/\D/g, '').endsWith(tail9))
+        || data[0];
+      if (!exact?.name) return null;
+      return { id: exact.id, name: exact.name, phone: exact.phone || cleanDigits, email: exact.email || undefined };
+    } catch {
+      return null;
+    }
+  },
+
   async fetchClientPortalAccountByUsername(username: string) {
     const cleanUsername = (username || '').trim().toLowerCase();
     if (!cleanUsername) return null;
