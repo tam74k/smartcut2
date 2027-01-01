@@ -422,6 +422,23 @@ export function BookingsScreen({
   const [openingTimeInput, setOpeningTimeInput] = useState<string>(settings.bookingRules?.openingTime || '10:00');
   const [closingTimeInput, setClosingTimeInput] = useState<string>(settings.bookingRules?.closingTime || '23:00');
 
+  // مزامنة حقول قواعد توافر الحجوزات تلقائياً عند تحميل الإعدادات من قاعدة البيانات أو فتح النافذة
+  useEffect(() => {
+    const br = settings.bookingRules;
+    if (!br) return;
+    if (br.maxBookingsPerHour !== undefined) setMaxPerStaffInput(br.maxBookingsPerHour || 2);
+    if (br.slotIntervalMinutes !== undefined) setSlotIntervalInput((br.slotIntervalMinutes as 15 | 30 | 60) || 30);
+    if (br.clientCancelMinHours !== undefined) setClientCancelMinHoursInput(br.clientCancelMinHours ?? 2);
+    if (br.openingTime) setOpeningTimeInput(br.openingTime);
+    if (br.closingTime) setClosingTimeInput(br.closingTime);
+  }, [
+    settings.bookingRules?.maxBookingsPerHour,
+    settings.bookingRules?.slotIntervalMinutes,
+    settings.bookingRules?.clientCancelMinHours,
+    settings.bookingRules?.openingTime,
+    settings.bookingRules?.closingTime
+  ]);
+
   // Per-Salon Style Gallery (Lookbook) Management State (معزول تماماً لكل صالون)
   const [galleryTitleInput, setGalleryTitleInput] = useState('');
   const [galleryCategoryInput, setGalleryCategoryInput] = useState<SalonGalleryItem['category']>('haircut');
@@ -7363,7 +7380,7 @@ export function BookingsScreen({
                   {/* Save Button for Tab 1 */}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const updatedRules: BookingRulesSettings = {
                         ...settings.bookingRules,
                         maxBookingsPerHour: maxPerStaffInput,
@@ -7372,12 +7389,20 @@ export function BookingsScreen({
                         openingTime: openingTimeInput,
                         closingTime: closingTimeInput
                       };
+                      const newSettings = { ...settings, bookingRules: updatedRules };
                       if (setSettings) {
-                        const newSettings = { ...settings, bookingRules: updatedRules };
                         setSettings(newSettings);
-                        safeStorage.setAppSettings(newSettings);
-                        alert('تم حفظ إعدادات السعة ومواعيد العمل بنجاح.');
                       }
+                      safeStorage.setAppSettings(newSettings);
+                      const targetSalonId = settings.salonId || currentUser?.salonId || '';
+                      if (targetSalonId) {
+                        const savedOk = await DB.saveSettings(targetSalonId, newSettings);
+                        if (!savedOk) {
+                          alert('تم التحديث محلياً ولكن تعذر الحفظ في قاعدة البيانات. يرجى المحاولة مرة أخرى.');
+                          return;
+                        }
+                      }
+                      alert('تم حفظ إعدادات السعة ومواعيد العمل في قاعدة البيانات بنجاح.');
                     }}
                     className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-black py-3.5 rounded-2xl text-sm shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-98"
                   >

@@ -4528,7 +4528,7 @@ export default function App() {
         return (
           <BookingsScreen 
             settings={settings} 
-            setSettings={setSettings}
+            setSettings={handleSetSettings}
           bookings={branchBookings} 
           setBookings={handleSetBookings} 
           onToPOS={(booking) => { 
