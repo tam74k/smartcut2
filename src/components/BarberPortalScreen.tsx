@@ -654,7 +654,12 @@ export function BarberPortalScreen({
     const empFpCode = (currentEmployee.fingerprintCode || '').trim().toLowerCase();
     const shiftStartMin = hhmmToMinutes(currentEmployee.checkInTime || '09:00');
     const graceMin = Number(settings.hrSettings?.gracePeriodMinutes ?? 15);
-    const weeklyOffs = currentEmployee.weeklyOffDays || [];
+    const dayNameToIndex: Record<string, number> = {
+      Sunday: 0, Monday: 1, Tuesday: 2, Wednesday: 3, Thursday: 4, Friday: 5, Saturday: 6
+    };
+    const weeklyOffs: number[] = (currentEmployee.weeklyDaysOff || [])
+      .map(d => (typeof d === 'number' ? d : dayNameToIndex[String(d)]))
+      .filter(n => typeof n === 'number' && !isNaN(n));
 
     const isMyLog = (l: FingerprintLog) => {
       if (l.employeeId && l.employeeId === currentEmployee.id) return true;

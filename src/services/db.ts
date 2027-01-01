@@ -3159,7 +3159,9 @@ export const DB = {
       ? e.salaryType
       : 'salary';
 
-    const validWeeklyDaysOff = Array.isArray(e.weeklyDaysOff) ? e.weeklyDaysOff : ['Friday'];
+    const validWeeklyDaysOff = Array.isArray(e.weeklyDaysOff)
+      ? e.weeklyDaysOff
+      : (Array.isArray((e as any).weeklyOffDays) ? (e as any).weeklyOffDays : ['Friday']);
 
     let rawNotesText = e.notes || '';
     if (typeof rawNotesText === 'string' && rawNotesText.trim().startsWith('{')) {
@@ -6300,7 +6302,9 @@ function parseJsonArray(val: any): any[] {
 // تحويل بيانات الموظف من قاعدة البيانات إلى كيان Employee في التطبيق
 export function dbEmployeeToApp(row: any) {
   if (!row) return {} as any;
-  const parsedWeeklyOff = parseJsonArray(row.weeklyDaysOff ?? row.weekly_days_off);
+  const rawWeeklyOff = row.weeklyDaysOff ?? row.weekly_days_off;
+  const hasExplicitWeeklyOff = rawWeeklyOff !== undefined && rawWeeklyOff !== null && rawWeeklyOff !== '';
+  const parsedWeeklyOff = parseJsonArray(rawWeeklyOff);
 
   // Extract ID Card Image, Notes, and exact SalaryType from direct columns or fallback JSON in notes
   let idCardImg = row.idCardImageUrl || row.id_card_image_url || '';
@@ -6354,7 +6358,7 @@ export function dbEmployeeToApp(row: any) {
     allowDualCommission: toBool(row.allowDualCommission !== undefined ? row.allowDualCommission : row.allow_dual_commission),
     checkInTime: row.checkInTime || row.check_in_time || '09:00',
     checkOutTime: row.checkOutTime || row.check_out_time || '23:00',
-    weeklyDaysOff: parsedWeeklyOff.length > 0 ? parsedWeeklyOff : ['Friday'],
+    weeklyDaysOff: hasExplicitWeeklyOff ? parsedWeeklyOff : ['Friday'],
     isActive: row.isActive !== false && row.is_active !== false && row.is_active !== '0' && row.is_active !== 0,
     isBlacklisted: toBool(row.isBlacklisted !== undefined ? row.isBlacklisted : row.is_blacklisted),
     blacklistReason: row.blacklistReason || row.blacklist_reason || '',

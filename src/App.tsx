@@ -2310,7 +2310,15 @@ export default function App() {
       const otherEmps = prev.filter(e => e.salonId && e.salonId !== currentSalonId && (e as any).salon_id !== currentSalonId);
       const res = [...otherEmps, ...tagged];
       try { localStorage.setItem('smartcut_employees', JSON.stringify(res)); } catch (err) {}
-      DB.saveEmployees(tagged, currentSalonId);
+      // حفظ الموظفين المتغيرين فقط لتجنب تداخل الطلبات وتأخير حفظ التعديلات (مثل أيام الإجازة الأسبوعية)
+      const prevMap = new Map(currentSalonEmps.map(e => [e.id, e]));
+      const changedEmps = tagged.filter(e => {
+        const old = prevMap.get(e.id);
+        return !old || JSON.stringify(old) !== JSON.stringify(e);
+      });
+      if (changedEmps.length > 0) {
+        DB.saveEmployees(changedEmps, currentSalonId);
+      }
       return res;
     });
   };

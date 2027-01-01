@@ -1182,9 +1182,9 @@ export function EmployeesScreen({
         updatedEmp.blacklistReason = endOfServiceForm.blacklistReason;
       }
 
-      // Persist to Supabase DB if available
+      // Persist to Supabase DB immediately with explicit salonId
       if (DB.saveEmployee) {
-        DB.saveEmployee(updatedEmp).catch(err => console.error('Error saving updated employee:', err));
+        DB.saveEmployee(updatedEmp, settings?.salonId || updatedEmp.salonId).catch(err => console.error('Error saving updated employee:', err));
       }
 
       return updatedEmp;
