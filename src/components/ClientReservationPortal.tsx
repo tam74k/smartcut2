@@ -5,11 +5,11 @@ import {
   ChevronRight, ArrowRight, ShieldCheck, Check, X, 
   LogOut, Plus, Trash2, Smartphone, Send, Lock, KeyRound,
   RefreshCw, MessageCircle, Star, Info, HelpCircle, Eye, EyeOff,
-  Ticket, AlertTriangle, Gift, Globe, Mail
+  Ticket, AlertTriangle, Gift, Globe, Mail, Camera, Image as ImageIcon
 } from 'lucide-react';
 import { 
   AppSettings, Branch, ServiceItem, Employee, Booking, 
-  Category, ClientPortalAccount, BookingService, Client 
+  Category, ClientPortalAccount, BookingService, Client, SalonGalleryItem 
 } from '../types';
 import { EvolutionApiService } from '../services/evolutionApiService';
 import { SubscriptionService } from '../services/subscriptionService';
@@ -17,7 +17,8 @@ import { DB, dbClientToApp, dbEmployeeToApp, dbServiceToApp, toCamel } from '../
 import { QueueService } from '../services/queueService';
 import { 
   isDateBlocked, isHourBlocked, isStaffAvailableOnDate, 
-  isStaffAvailableAtTime, generateSalonTimeSlots, isStaffBookedAtSlot 
+  isStaffAvailableAtTime, generateSalonTimeSlots, isStaffBookedAtSlot,
+  getSlotIntervalMinutes, getEffectiveBlockedMinutes, timeSlotToMinutes
 } from '../utils/bookingAvailability';
 
 interface ClientReservationPortalProps {
@@ -313,11 +314,22 @@ export function ClientReservationPortal({
   // Active View: 'booking_wizard' | 'my_bookings' | 'auth_modal'
   const [activePortalTab, setActivePortalTab] = useState<'wizard' | 'my_bookings'>('wizard');
 
-  // 2. Booking Wizard Steps: 1: Branch -> 2: Services -> 3: Date & Staff -> 4: Time -> 5: Confirm
+  // 2. Simplified 3-Step Booking Wizard: 1: Services & Gallery -> 2: Date, Staff & Time -> 3: Confirm
   const [currentStep, setCurrentStep] = useState<number>(1);
+  const [step1SubTab, setStep1SubTab] = useState<'services' | 'gallery'>('services');
+  const [galleryFilterCat, setGalleryFilterCat] = useState<string>('all');
+  const [selectedReferenceLook, setSelectedReferenceLook] = useState<{ imageUrl: string; title: string } | null>(null);
 
-  // Effective Client Country
-  const clientCountry = currentClient?.country || authForm.country || salonInfo.country || 'المملكة العربية السعودية';
+  // Effective Salon Country (automatically inherited from the opened salon link — never asks the client)
+  const clientCountry = salonInfo.country || effectiveSettings.country || currentClient?.country || 'جمهورية مصر العربية';
+
+  // Isolated Per-Salon Gallery (strictly scoped to this salonId only — zero cross-salon mixing)
+  const salonGalleryItems: SalonGalleryItem[] = useMemo(() => {
+    const activeSalonId = salonInfo.id || effectiveSettings.salonId || settings.salonId || '';
+    const raw = effectiveSettings.salonGallery || settings.salonGallery || [];
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(item => item && item.imageUrl && (!item.salonId || !activeSalonId || item.salonId === activeSalonId));
+  }, [effectiveSettings.salonGallery, settings.salonGallery, salonInfo.id, effectiveSettings.salonId, settings.salonId]);
 
   // Effective Settings combining incoming settings & scoped portalSettings
   const effectiveSettings: AppSettings = useMemo(() => {
@@ -399,20 +411,16 @@ export function ClientReservationPortal({
   const [bookingNotes, setBookingNotes] = useState<string>('');
   const [completedBookingResult, setCompletedBookingResult] = useState<Booking | null>(null);
 
-  // Handle New Client Registration (Username + Password)
+  // Handle New Client Registration (Phone + Password + Name; Country auto-inherited from salon)
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
     setAuthSuccessMsg('');
 
-    const cleanUsername = authForm.username.trim().toLowerCase();
-    if (!cleanUsername || cleanUsername.length < 3) {
-      setAuthError('يرجى إدخال اسم مستخدم فريد (3 أحرف أو أرقام على الأقل باللغة الإنجليزية)');
-      return;
-    }
-
-    if (!/^[a-zA-Z0-9_.-]+$/.test(cleanUsername)) {
-      setAuthError('اسم المستخدم يجب أن يحتوي فقط على أحرف إنجليزية وأرقام أو رموز (_ . -) بدون مسافات');
+    const rawPhone = (authForm.phone || '').trim();
+    const cleanPhone = rawPhone.replace(/\D/g, '');
+    if (!cleanPhone || cleanPhone.length < 8) {
+      setAuthError('يرجى إدخال رقم موبايل صحيح (8 أرقام على الأقل)');
       return;
     }
 
@@ -429,17 +437,17 @@ export function ClientReservationPortal({
     setIsSubmittingAuth(true);
 
     try {
-      // 1. Verify global uniqueness of username
-      const isAvail = await DB.checkClientUsernameAvailable(cleanUsername);
-      if (!isAvail) {
-        setAuthError('اسم المستخدم هذا مستخدم مسبقاً، يرجى اختيار اسم مستخدم فريد آخر');
+      // 1. Verify phone uniqueness
+      const isPhoneAvail = await DB.checkClientPhoneAvailable(cleanPhone);
+      if (!isPhoneAvail) {
+        setAuthError('رقم الموبايل مسجّل بالفعل، يرجى تسجيل الدخول مباشرة باستخدام رقم موبايلك وكلمة المرور');
         setIsSubmittingAuth(false);
         return;
       }
 
-      const cleanPhone = authForm.phone.trim();
-      const cleanEmail = authForm.email.trim();
-      const cleanReferredBy = (authForm.referredByPhone && authForm.referredByPhone.trim() !== cleanPhone) 
+      const inheritedCountry = salonInfo.country || effectiveSettings.country || settings.country || 'جمهورية مصر العربية';
+      const cleanEmail = (authForm.email || '').trim();
+      const cleanReferredBy = (authForm.referredByPhone && authForm.referredByPhone.trim().replace(/\D/g, '') !== cleanPhone) 
         ? authForm.referredByPhone.trim() 
         : undefined;
 
@@ -448,12 +456,12 @@ export function ClientReservationPortal({
 
       const newAccount: ClientPortalAccount = {
         id: 'cli-' + Date.now(),
-        username: cleanUsername,
+        username: cleanPhone,
         password: authForm.password,
         name: authForm.name.trim(),
-        phone: cleanPhone || undefined,
+        phone: cleanPhone,
         email: cleanEmail || undefined,
-        country: authForm.country,
+        country: inheritedCountry,
         referredByPhone: cleanReferredBy,
         isVerified: true,
         createdAt: new Date().toISOString(),
@@ -462,7 +470,6 @@ export function ClientReservationPortal({
         linkedSalonCodes: primaryCode ? [primaryCode] : []
       };
 
-      // Save to database & localStorage
       const savedAccount = await DB.saveClientPortalAccount(newAccount);
       const finalAccount = savedAccount || newAccount;
 
@@ -472,17 +479,16 @@ export function ClientReservationPortal({
       // Auto-sync client to Central Salon Clients database if not exists
       if (onSaveClient && primaryCode) {
         const existingInSalon = clients.find(c => 
-          (cleanPhone && c.phone && c.phone.trim() === cleanPhone) ||
-          c.name.toLowerCase() === finalAccount.name.toLowerCase()
+          c.phone && c.phone.replace(/\D/g, '') === cleanPhone
         );
         if (!existingInSalon) {
           const newSalonClient: Client = {
             id: 'C-' + Date.now(),
             name: finalAccount.name,
-            phone: cleanPhone || '',
+            phone: cleanPhone,
             email: cleanEmail || undefined,
             referredByPhone: cleanReferredBy,
-            notes: `عميل مسجل بالبوابة - اسم مستخدم: (${cleanUsername}) - صالون: (${primaryCode}) - ${authForm.country}`,
+            notes: `عميل مسجل ببوابة الحجز - صالون: (${primaryCode}) - ${inheritedCountry}`,
             loyaltyPoints: 0,
             cashback: 0,
             createdAt: new Date().toISOString()
@@ -499,17 +505,17 @@ export function ClientReservationPortal({
     }
   };
 
-  // Handle Direct Login (Username + Password)
+  // Handle Direct Login (Phone + Password ONLY)
   const handleDirectLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
     setAuthSuccessMsg('');
 
-    const cleanUsername = authForm.username.trim().toLowerCase();
+    const cleanPhone = (authForm.phone || '').trim().replace(/\D/g, '');
     const inputPassword = authForm.password;
 
-    if (!cleanUsername) {
-      setAuthError('يرجى إدخال اسم المستخدم');
+    if (!cleanPhone || cleanPhone.length < 8) {
+      setAuthError('يرجى إدخال رقم الموبايل المسجل بشكل صحيح');
       return;
     }
 
@@ -521,38 +527,30 @@ export function ClientReservationPortal({
     setIsSubmittingAuth(true);
 
     try {
-      // 1. Fetch account from Supabase database by unique username
-      let foundAccount: any = await DB.fetchClientPortalAccountByUsername(cleanUsername);
-
-      // Fallback: check local storage accounts
-      if (!foundAccount) {
-        const savedList = localStorage.getItem('smartcut_client_accounts');
-        const list: ClientPortalAccount[] = savedList ? JSON.parse(savedList) : [];
-        foundAccount = list.find(a => (a.username || '').trim().toLowerCase() === cleanUsername) || null;
-      }
+      let foundAccount: any = await DB.fetchClientPortalAccountByPhone(cleanPhone);
 
       if (!foundAccount) {
-        setAuthError('اسم المستخدم غير مسجل لدينا، يرجى التأكد أو إنشاء حساب جديد');
+        setAuthError('رقم الموبايل غير مسجل لدينا، يرجى التأكد أو إنشاء حساب جديد');
         setIsSubmittingAuth(false);
         return;
       }
 
-      // 2. Verify password
       if (foundAccount.password && foundAccount.password !== inputPassword) {
         setAuthError('كلمة المرور غير صحيحة، يرجى التأكد وإعادة المحاولة');
         setIsSubmittingAuth(false);
         return;
       }
 
-      // 3. Login successful!
       setCurrentClient(foundAccount);
       localStorage.setItem('smartcut_current_client', JSON.stringify(foundAccount));
 
-      // 4. Automatically identify and bind the linked salon
-      const clientSalonCode = foundAccount.salonCode || (foundAccount.linkedSalonCodes && foundAccount.linkedSalonCodes[0]);
-      if (clientSalonCode && clientSalonCode !== scopedSalonCode) {
-        setScopedSalonCode(clientSalonCode);
-        localStorage.setItem('smartcut_registered_salon_code', clientSalonCode);
+      // Keep the opened salon link active; only fallback to client's linked salon if no scoped link was opened
+      if (!scopedSalonCode) {
+        const clientSalonCode = foundAccount.salonCode || (foundAccount.linkedSalonCodes && foundAccount.linkedSalonCodes[0]);
+        if (clientSalonCode) {
+          setScopedSalonCode(clientSalonCode);
+          localStorage.setItem('smartcut_registered_salon_code', clientSalonCode);
+        }
       }
 
       setAuthSuccessMsg(`أهلاً بك مجدداً يا ${foundAccount.name}!`);
@@ -605,20 +603,39 @@ export function ClientReservationPortal({
     return isDateBlocked(selectedDate, effectiveSettings);
   }, [selectedDate, effectiveSettings]);
 
-  // Generate Time Slots with dynamic opening/closing hours, shift timings, blocked hours, weekly off, and per-staff hourly capacity
+  // Effective slot interval & duration-rounded blocked window
+  const slotInterval = useMemo(() => getSlotIntervalMinutes(effectiveSettings), [effectiveSettings]);
+  const requiredBlockedMinutes = useMemo(
+    () => getEffectiveBlockedMinutes(totalEstimatedDuration, slotInterval),
+    [totalEstimatedDuration, slotInterval]
+  );
+
+  // Only show staff who are actually working (not on leave / weekly day off / inactive) on selectedDate
+  const availableStaffForSelectedDate = useMemo(() => {
+    return branchEmployees.filter(emp => isStaffAvailableOnDate(emp, selectedDate, effectiveSettings).available);
+  }, [branchEmployees, selectedDate, effectiveSettings]);
+
+  // Reset selectedStaffId to 'any' if the chosen staff member is unavailable on the newly picked date
+  useEffect(() => {
+    if (selectedStaffId !== 'any' && !availableStaffForSelectedDate.some(e => e.id === selectedStaffId)) {
+      setSelectedStaffId('any');
+      setSelectedTimeSlot('');
+    }
+  }, [selectedDate, availableStaffForSelectedDate, selectedStaffId]);
+
+  // Generate Time Slots with duration-aware overlap blocking, leaves, permissions, and shift bounds
   const timeSlots = useMemo(() => {
     if (isSelectedDateBlocked) return [];
 
-    // Dynamically generated from salon opening time to 1 hour before closing
     const slots = generateSalonTimeSlots(effectiveSettings);
 
     return slots.map(slot => {
-      // 1. Is specific hour blocked by admin?
-      if (isHourBlocked(selectedDate, slot, effectiveSettings)) {
-        return { time: slot, isAvailable: false, reason: 'ساعة مغلقة إدارياً' };
+      // 1. Is any part of this duration blocked by admin?
+      if (isHourBlocked(selectedDate, slot, effectiveSettings, requiredBlockedMinutes)) {
+        return { time: slot, isAvailable: false, reason: 'فترة مغلقة إدارياً' };
       }
 
-      // 2. If a specific specialist was chosen, check his weekly off & shift start/end hours
+      // 2. Specific specialist selected
       if (selectedStaffId !== 'any') {
         const emp = branchEmployees.find(e => e.id === selectedStaffId);
         if (emp) {
@@ -626,60 +643,64 @@ export function ClientReservationPortal({
           if (!staffDayCheck.available) {
             return { time: slot, isAvailable: false, reason: staffDayCheck.reason };
           }
-          const staffHourCheck = isStaffAvailableAtTime(emp, slot);
+          const staffHourCheck = isStaffAvailableAtTime(emp, slot, requiredBlockedMinutes, selectedDate);
           if (!staffHourCheck.available) {
             return { time: slot, isAvailable: false, reason: staffHourCheck.reason };
           }
 
-          // 3. Check if staff is already booked for this hour/slot (Capacity 1 per hour or 2 per hour)
           const staffBookingCheck = isStaffBookedAtSlot(
-            selectedStaffId, 
-            selectedDate, 
-            slot, 
-            bookings, 
-            effectiveSettings, 
-            selectedBranchId
+            selectedStaffId,
+            selectedDate,
+            slot,
+            bookings,
+            effectiveSettings,
+            selectedBranchId,
+            requiredBlockedMinutes,
+            branchServices
           );
           if (staffBookingCheck.isBooked) {
             return { time: slot, isAvailable: false, reason: 'محجوزة' };
           }
         }
       } else {
-        // If "Any available staff", check if at least one eligible staff member is free
+        // "Any available staff": at least one eligible staff member must be free for the ENTIRE duration
         if (branchEmployees.length === 0) {
-          // If no staff registered yet in the branch, allow booking rather than locking out the client
           return { time: slot, isAvailable: true };
         }
 
-        const availableStaffList = branchEmployees.filter(emp => {
-          const dayOk = isStaffAvailableOnDate(emp, selectedDate, effectiveSettings).available;
-          if (!dayOk) return false;
-          const hourOk = isStaffAvailableAtTime(emp, slot).available;
+        const availableStaffList = availableStaffForSelectedDate.filter(emp => {
+          const hourOk = isStaffAvailableAtTime(emp, slot, requiredBlockedMinutes, selectedDate).available;
           if (!hourOk) return false;
-          const bookedOk = !isStaffBookedAtSlot(emp.id, selectedDate, slot, bookings, effectiveSettings, selectedBranchId).isBooked;
+          const bookedOk = !isStaffBookedAtSlot(
+            emp.id,
+            selectedDate,
+            slot,
+            bookings,
+            effectiveSettings,
+            selectedBranchId,
+            requiredBlockedMinutes,
+            branchServices
+          ).isBooked;
           return bookedOk;
         });
 
         if (availableStaffList.length === 0) {
-          // Diagnostic: check why no staff is available for this slot
-          const allOff = branchEmployees.every(emp => !isStaffAvailableOnDate(emp, selectedDate, effectiveSettings).available);
-          if (allOff) {
-            return { time: slot, isAvailable: false, reason: 'إجازة أسبوعية' };
+          if (availableStaffForSelectedDate.length === 0) {
+            return { time: slot, isAvailable: false, reason: 'إجازة' };
           }
-          const allOutsideShift = branchEmployees.every(emp => !isStaffAvailableAtTime(emp, slot).available);
+          const allOutsideShift = availableStaffForSelectedDate.every(
+            emp => !isStaffAvailableAtTime(emp, slot, requiredBlockedMinutes, selectedDate).available
+          );
           if (allOutsideShift) {
-            return { time: slot, isAvailable: false, reason: 'خارج أوقات العمل' };
+            return { time: slot, isAvailable: false, reason: 'خارج الدوام' };
           }
           return { time: slot, isAvailable: false, reason: 'محجوزة بالكامل' };
         }
       }
 
-      return {
-        time: slot,
-        isAvailable: true
-      };
+      return { time: slot, isAvailable: true };
     });
-  }, [bookings, selectedBranchId, selectedDate, selectedStaffId, isSelectedDateBlocked, effectiveSettings, branchEmployees]);
+  }, [bookings, selectedBranchId, selectedDate, selectedStaffId, isSelectedDateBlocked, effectiveSettings, branchEmployees, availableStaffForSelectedDate, requiredBlockedMinutes, branchServices]);
 
   // Toggle Service Selection
   const toggleService = (serviceId: string) => {
@@ -705,7 +726,10 @@ export function ClientReservationPortal({
 
     const assignedStaff = selectedStaffId !== 'any' 
       ? branchEmployees.find(e => e.id === selectedStaffId) 
-      : branchEmployees[0];
+      : (availableStaffForSelectedDate.find(emp =>
+          isStaffAvailableAtTime(emp, selectedTimeSlot, requiredBlockedMinutes, selectedDate).available &&
+          !isStaffBookedAtSlot(emp.id, selectedDate, selectedTimeSlot, bookings, effectiveSettings, selectedBranchId, requiredBlockedMinutes, branchServices).isBooked
+        ) || availableStaffForSelectedDate[0] || branchEmployees[0]);
 
     const bookingCode = '#SC-' + Math.floor(100000 + Math.random() * 900000);
     const queueNumber = await QueueService.getNextBookingQueueNumberAsync(settings.salonId, selectedBranchId, selectedDate);
@@ -716,8 +740,14 @@ export function ClientReservationPortal({
       serviceName: s.name,
       technicianId: assignedStaff?.id || 'any',
       technicianName: assignedStaff?.name || 'أي خبير متاح',
-      price: s.price
+      price: s.price,
+      durationMinutes: s.durationMinutes || 30
     }));
+
+    const combinedNotes = [
+      selectedReferenceLook ? `اللوك المطلوب من المعرض: ${selectedReferenceLook.title}` : '',
+      bookingNotes.trim()
+    ].filter(Boolean).join(' | ');
 
     const newBooking: Booking = {
       id: 'b-online-' + Date.now(),
@@ -732,7 +762,10 @@ export function ClientReservationPortal({
       advancePayments: [],
       services: bookingServices,
       totalAmount: totalBookingPrice,
-      notes: bookingNotes,
+      totalDurationMinutes: totalEstimatedDuration,
+      referencePhotoUrl: selectedReferenceLook?.imageUrl,
+      referenceStyleTitle: selectedReferenceLook?.title,
+      notes: combinedNotes,
       source: 'online',
       bookingCode,
       queueNumber,
@@ -801,7 +834,29 @@ export function ClientReservationPortal({
     setSelectedServiceIds([]);
     setSelectedTimeSlot('');
     setBookingNotes('');
+    setSelectedReferenceLook(null);
+    setStep1SubTab('services');
     setCurrentStep(1);
+  };
+
+  // Check if client is allowed to self-cancel a booking based on salon's clientCancelMinHours policy
+  const canClientCancelBooking = (b: Booking): { allowed: boolean; reason?: string } => {
+    if (b.status !== 'pending' && b.status !== 'confirmed') return { allowed: false };
+    const minHours = Number(effectiveSettings.bookingRules?.clientCancelMinHours ?? 2);
+    if (minHours <= 0) return { allowed: true };
+    try {
+      const parts = (b.date || '').split('-').map(Number);
+      if (parts.length !== 3) return { allowed: true };
+      const slotMin = timeSlotToMinutes(b.time || '12:00');
+      const bookingDateObj = new Date(parts[0], parts[1] - 1, parts[2], Math.floor(slotMin / 60), slotMin % 60, 0);
+      const diffHours = (bookingDateObj.getTime() - Date.now()) / (1000 * 60 * 60);
+      if (diffHours < minHours) {
+        return { allowed: false, reason: `الإلغاء متاح قبل الموعد بـ ${minHours} ساعة على الأقل` };
+      }
+      return { allowed: true };
+    } catch {
+      return { allowed: true };
+    }
   };
 
   // Client's My Bookings List
@@ -908,8 +963,8 @@ export function ClientReservationPortal({
               </h2>
               <p className="text-xs text-slate-400 mt-1 font-medium">
                 {authMode === 'login'
-                  ? 'أدخل اسم المستخدم وكلمة المرور للدخول المباشر إلى حسابك وحجز موعدك'
-                  : 'سجّل اسم مستخدم فريد وكلمة مرور لحفظ بياناتك في الصالون وبدء الحجز'}
+                  ? 'أدخل رقم موبايلك وكلمة المرور للدخول المباشر وحجز موعدك'
+                  : 'أدخل اسمك ورقم موبايلك وكلمة المرور لإنشاء حسابك وبدء الحجز فوراً'}
               </p>
 
               {scopedSalonCode && (
@@ -973,18 +1028,18 @@ export function ClientReservationPortal({
               </div>
             )}
 
-            {/* FORM 1: LOGIN (Username + Password) */}
+            {/* FORM 1: LOGIN (Phone + Password ONLY) */}
             {authMode === 'login' && (
               <form onSubmit={handleDirectLogin} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">
-                    اسم المستخدم (Username) *
+                    رقم الموبايل *
                   </label>
                   <input
-                    type="text"
-                    value={authForm.username}
-                    onChange={e => setAuthForm({ ...authForm, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
-                    placeholder="مثال: ahmed99"
+                    type="tel"
+                    value={authForm.phone}
+                    onChange={e => setAuthForm({ ...authForm, phone: e.target.value })}
+                    placeholder="مثال: 010XXXXXXXX"
                     required
                     className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold font-mono outline-none focus:border-emerald-500"
                     dir="ltr"
@@ -1043,54 +1098,44 @@ export function ClientReservationPortal({
                       }}
                       className="text-emerald-400 hover:text-emerald-300 font-black underline cursor-pointer"
                     >
-                      إنشاء حساب جديد باسم مستخدم وكلمة مرور
+                      إنشاء حساب جديد برقم الموبايل وكلمة المرور
                     </button>
                   </p>
                 </div>
               </form>
             )}
 
-            {/* FORM 2: REGISTER (Username + Password + Name + Country + Optional Phone/Email/Referral) */}
+            {/* FORM 2: REGISTER (Name + Phone + Password — Country auto-inherited from Salon) */}
             {authMode === 'register' && (
               <form onSubmit={handleRegister} className="space-y-3.5">
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-slate-300">
-                      اسم المستخدم الفريد (Username) *
-                    </label>
-                    {usernameAvailability === 'checking' && (
-                      <span className="text-[10px] text-amber-400 font-medium">جاري فحص التوفر...</span>
-                    )}
-                    {usernameAvailability === 'available' && (
-                      <span className="text-[10px] text-emerald-400 font-black flex items-center gap-1">
-                        <Check size={11} />
-                        <span>متاح ومميز</span>
-                      </span>
-                    )}
-                    {usernameAvailability === 'taken' && (
-                      <span className="text-[10px] text-rose-400 font-black flex items-center gap-1">
-                        <AlertTriangle size={11} />
-                        <span>مستخدم مسبقاً</span>
-                      </span>
-                    )}
-                  </div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">
+                    الاسم الكامل *
+                  </label>
                   <input
                     type="text"
-                    value={authForm.username}
-                    onChange={e => setAuthForm({ ...authForm, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
-                    placeholder="مثال: ahmed_pro أو salem99"
+                    value={authForm.name}
+                    onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
+                    placeholder="مثال: أحمد محمد"
                     required
-                    className={`w-full bg-slate-950 border text-white rounded-2xl px-4 py-3 text-xs font-bold font-mono outline-none transition-all ${
-                      usernameAvailability === 'available'
-                        ? 'border-emerald-500 ring-2 ring-emerald-500/20'
-                        : usernameAvailability === 'taken'
-                        ? 'border-rose-500 ring-2 ring-rose-500/20'
-                        : 'border-slate-800 focus:border-emerald-500'
-                    }`}
-                    dir="ltr"
                     autoFocus
+                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">يجب أن يكون فريداً بالإنجليزية، وبدونه لا يمكن تسجيل الدخول لاحقاً.</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">
+                    رقم الموبايل (يُستخدم لتسجيل الدخول وإشعارات الحجز) *
+                  </label>
+                  <input
+                    type="tel"
+                    value={authForm.phone}
+                    onChange={e => setAuthForm({ ...authForm, phone: e.target.value })}
+                    placeholder="010XXXXXXXX"
+                    required
+                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 font-mono"
+                    dir="ltr"
+                  />
                 </div>
 
                 <div>
@@ -1102,7 +1147,7 @@ export function ClientReservationPortal({
                       type={showPassword ? 'text' : 'password'}
                       value={authForm.password}
                       onChange={e => setAuthForm({ ...authForm, password: e.target.value })}
-                      placeholder="••••••••"
+                      placeholder="4 أحرف أو أرقام على الأقل"
                       required
                       className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 font-mono pr-10"
                       dir="ltr"
@@ -1118,82 +1163,20 @@ export function ClientReservationPortal({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
-                    الاسم الكامل *
-                  </label>
-                  <input
-                    type="text"
-                    value={authForm.name}
-                    onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
-                    placeholder="مثال: أحمد محمد الكعبي"
-                    required
-                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
-                    الدولة (لعرض فروع الصالون في بلدك) *
-                  </label>
-                  <select
-                    value={authForm.country}
-                    onChange={e => setAuthForm({ ...authForm, country: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 cursor-pointer"
-                  >
-                    {ARAB_COUNTRIES.map(c => (
-                      <option key={c} value={c} className="bg-slate-900 text-white">
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
-                    رقم الجوال (اختياري / للتواصل وإشعارات الحجز)
-                  </label>
-                  <input
-                    type="tel"
-                    value={authForm.phone}
-                    onChange={e => setAuthForm({ ...authForm, phone: e.target.value })}
-                    placeholder="05XXXXXXXX"
-                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 font-mono"
-                    dir="ltr"
-                  />
-                  <p className="text-[10px] text-slate-500 mt-1">اختياري - لن يُستخدم لتسجيل الدخول، بل لإرسال تفاصيل الموعد.</p>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
-                    البريد الإلكتروني (اختياري)
-                  </label>
-                  <input
-                    type="email"
-                    value={authForm.email}
-                    onChange={e => setAuthForm({ ...authForm, email: e.target.value })}
-                    placeholder="client@example.com"
-                    className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 font-mono"
-                    dir="ltr"
-                  />
-                </div>
-
-                <div>
                   <label className="block text-xs font-bold text-amber-300 mb-1 flex items-center justify-between">
-                    <span>كود / جوال العميل الذي رشحك (اختياري)</span>
-                    {referrerClientInPortal ? (
+                    <span>رقم موبايل العميل الذي رشحك (اختياري)</span>
+                    {referrerClientInPortal && (
                       <span className="text-[10px] text-emerald-400 font-extrabold bg-emerald-950/80 border border-emerald-500/30 px-2 py-0.5 rounded-md flex items-center gap-1">
                         <Check size={10} />
                         <span>تم التعرف على المرشِّح</span>
                       </span>
-                    ) : (
-                      <span className="text-[10px] text-amber-400/80 font-normal">كود الإحالة</span>
                     )}
                   </label>
                   <input
                     type="tel"
                     value={authForm.referredByPhone}
                     onChange={e => setAuthForm({ ...authForm, referredByPhone: e.target.value })}
-                    placeholder="مثال: 0501234567"
+                    placeholder="اختياري"
                     className={`w-full bg-slate-950 border text-white rounded-2xl px-4 py-3 text-xs font-bold outline-none font-mono transition-all ${
                       referrerClientInPortal
                         ? 'border-emerald-500 ring-2 ring-emerald-500/20'
@@ -1201,28 +1184,11 @@ export function ClientReservationPortal({
                     }`}
                     dir="ltr"
                   />
-
-                  {referrerClientInPortal && (
-                    <div className="mt-2 p-2.5 bg-emerald-950/40 border border-emerald-500/40 rounded-xl flex items-center justify-between gap-2 text-emerald-200 text-xs animate-in fade-in">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
-                          <Check size={12} />
-                        </div>
-                        <div className="min-w-0">
-                          <span className="text-[10px] text-emerald-400 block font-normal leading-none mb-0.5">العميل الذي رشحك:</span>
-                          <p className="text-xs font-black text-white truncate leading-tight">{referrerClientInPortal.name}</p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-mono font-bold bg-slate-900 border border-emerald-500/30 text-emerald-300 px-2 py-0.5 rounded" dir="ltr">
-                        {referrerClientInPortal.phone}
-                      </span>
-                    </div>
-                  )}
                 </div>
 
                 <button
                   type="submit"
-                  disabled={isSubmittingAuth || usernameAvailability === 'taken'}
+                  disabled={isSubmittingAuth}
                   className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3.5 rounded-2xl text-xs shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] disabled:opacity-50"
                 >
                   {isSubmittingAuth ? (
@@ -1260,13 +1226,12 @@ export function ClientReservationPortal({
       {/* 3. MAIN BOOKING WIZARD OR MY BOOKINGS */}
       {currentClient && activePortalTab === 'wizard' && (
         <main className="max-w-2xl mx-auto px-4 pt-4 space-y-4">
-          {/* Wizard Progress Stepper */}
-          <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 flex items-center justify-between text-xs font-bold">
+          {/* Simplified 3-Step Wizard Progress Stepper */}
+          <div className="bg-slate-900 p-3 rounded-2xl border border-slate-800 flex items-center justify-around text-xs font-bold">
             {[
-              { num: 1, label: 'الفرع' },
-              { num: 2, label: 'الخدمات' },
-              { num: 3, label: 'الموعد والخبير' },
-              { num: 4, label: 'التأكيد' }
+              { num: 1, label: 'الخدمات والمعرض' },
+              { num: 2, label: 'الموعد والفني' },
+              { num: 3, label: 'تأكيد الحجز' }
             ].map(s => (
               <div key={s.num} className="flex items-center gap-1.5">
                 <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black ${
@@ -1278,188 +1243,246 @@ export function ClientReservationPortal({
                 }`}>
                   {currentStep > s.num ? <Check size={12} /> : s.num}
                 </span>
-                <span className={`hidden sm:inline ${currentStep === s.num ? 'text-white' : 'text-slate-500'}`}>
+                <span className={currentStep === s.num ? 'text-white' : 'text-slate-500'}>
                   {s.label}
                 </span>
               </div>
             ))}
           </div>
 
-          {/* ================= STEP 1: SELECT BRANCH (In Client's Country) ================= */}
-          {currentStep === 1 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
-                  <Building2 size={16} className="text-emerald-400" />
-                  <span>اختر فرع الصالون القريب منك ({countryBranches.length})</span>
-                </h3>
-                <span className="text-[11px] text-slate-400 font-medium">دولة: <strong className="text-emerald-400">{clientCountry}</strong></span>
-              </div>
-
-              <div className="space-y-2.5">
-                {countryBranches.map(b => {
-                  const isSelected = b.id === selectedBranchId;
-                  return (
-                    <div
-                      key={b.id}
-                      onClick={() => setSelectedBranchId(b.id)}
-                      className={`bg-slate-900 border rounded-3xl p-4 cursor-pointer transition-all shadow-lg relative ${
-                        isSelected 
-                          ? 'border-emerald-500 ring-2 ring-emerald-500/20 bg-gradient-to-r from-slate-900 to-emerald-950/30' 
-                          : 'border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h4 className="font-black text-white text-base">{b.name}</h4>
-                            {b.isMain && (
-                              <span className="bg-amber-500/20 text-amber-300 text-[10px] font-black px-2 py-0.5 rounded-full flex items-center gap-1">
-                                <span>الفرع الرئيسي</span>
-                                <Star size={11} className="fill-amber-300 text-amber-300" />
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
-                            <MapPin size={13} className="text-emerald-400 shrink-0" />
-                            <span>{b.address || b.city || clientCountry}</span>
-                          </p>
-                          {b.phone && (
-                            <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5 font-mono">
-                              <Phone size={13} className="text-slate-500 shrink-0" />
-                              <span dir="ltr">{b.phone}</span>
-                            </p>
-                          )}
-                        </div>
-
-                        <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center ${
-                          isSelected ? 'border-emerald-500 bg-emerald-500 text-slate-950' : 'border-slate-700'
-                        }`}>
-                          {isSelected && <Check size={14} strokeWidth={3} />}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <button
-                onClick={() => setCurrentStep(2)}
-                className="w-full mt-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3.5 rounded-2xl text-xs shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span>متابعة لاختيار الخدمات</span>
-                <ChevronRight size={16} className="rotate-180" />
-              </button>
+          {/* Compact Branch Switcher Bar (ONLY shown if salon has more than 1 branch; auto-skipped for 1 branch!) */}
+          {countryBranches.length > 1 && (
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-2.5 flex items-center gap-2 overflow-x-auto">
+              <span className="text-[11px] font-bold text-slate-400 shrink-0 flex items-center gap-1">
+                <Building2 size={13} className="text-emerald-400" />
+                <span>الفرع:</span>
+              </span>
+              {countryBranches.map(b => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => { setSelectedBranchId(b.id); setSelectedTimeSlot(''); }}
+                  className={`px-3 py-1 rounded-xl text-xs font-black shrink-0 transition-all cursor-pointer ${
+                    selectedBranchId === b.id
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-slate-950 text-slate-400 border border-slate-800 hover:text-white'
+                  }`}
+                >
+                  {b.name}
+                </button>
+              ))}
             </div>
           )}
 
-          {/* ================= STEP 2: SELECT SERVICES (Branch Scoped) ================= */}
-          {currentStep === 2 && (
+          {/* ================= STEP 1: SERVICES & PER-SALON STYLE GALLERY ================= */}
+          {currentStep === 1 && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
-                    <Scissors size={16} className="text-emerald-400" />
-                    <span>اختر الخدمات المطلوبة ({branchServices.length})</span>
-                  </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">فرع: <strong className="text-white">{activeBranch?.name}</strong></p>
-                </div>
-                <button
-                  onClick={() => setCurrentStep(1)}
-                  className="text-xs text-slate-400 hover:text-white font-bold"
-                >
-                  ‹ تغيير الفرع
-                </button>
-              </div>
-
-              {/* Categories Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1">
-                <button
-                  onClick={() => setSelectedCategory('all')}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
-                    selectedCategory === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'
-                  }`}
-                >
-                  الكل ({branchServices.length})
-                </button>
-                {categories.map(c => (
+              {/* Sub-tabs: Services vs Salon Style Gallery */}
+              {salonGalleryItems.length > 0 && (
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-2xl border border-slate-800">
                   <button
-                    key={c.id}
-                    onClick={() => setSelectedCategory(c.id)}
-                    className={`px-3 py-1 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
-                      selectedCategory === c.id ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                    type="button"
+                    onClick={() => setStep1SubTab('services')}
+                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      step1SubTab === 'services' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    {c.name}
+                    <Scissors size={14} />
+                    <span>الخدمات ({branchServices.length})</span>
                   </button>
-                ))}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setStep1SubTab('gallery')}
+                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      step1SubTab === 'gallery' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Camera size={14} />
+                    <span>معرض القصات والتسريحات ({salonGalleryItems.length})</span>
+                  </button>
+                </div>
+              )}
 
-              {/* Services List */}
-              <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
-                {branchServices
-                  .filter(s => selectedCategory === 'all' || s.categoryId === selectedCategory)
-                  .map(s => {
-                    const isSelected = selectedServiceIds.includes(s.id);
-                    return (
-                      <div
-                        key={s.id}
-                        onClick={() => toggleService(s.id)}
-                        className={`bg-slate-900 border rounded-2xl p-3.5 flex items-center justify-between cursor-pointer transition-all shadow-md ${
-                          isSelected ? 'border-emerald-500 bg-emerald-950/20 ring-1 ring-emerald-500/30' : 'border-slate-800 hover:border-slate-700'
+              {/* Selected Reference Look Preview Banner */}
+              {selectedReferenceLook && (
+                <div className="bg-indigo-950/60 border border-indigo-500/40 rounded-2xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img src={selectedReferenceLook.imageUrl} alt={selectedReferenceLook.title} className="w-10 h-10 rounded-xl object-cover border border-indigo-400/50 shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[10px] text-indigo-300 font-bold block">اللوك المرجعي المرفق بالحجز:</span>
+                      <p className="text-xs font-black text-white truncate">{selectedReferenceLook.title}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedReferenceLook(null)}
+                    className="text-slate-400 hover:text-rose-400 p-1 cursor-pointer"
+                    title="إزالة الصورة المرجعية"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+
+              {/* SUB-TAB A: GALLERY */}
+              {step1SubTab === 'gallery' && salonGalleryItems.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1">
+                    {[
+                      { id: 'all', label: 'الكل' },
+                      { id: 'haircut', label: 'قصات شعر' },
+                      { id: 'hairstyle', label: 'تسريحات' },
+                      { id: 'coloring', label: 'صبغات' },
+                      { id: 'makeup', label: 'ميكب' },
+                      { id: 'skincare', label: 'عناية' },
+                      { id: 'nails', label: 'أظافر' }
+                    ].map(cat => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setGalleryFilterCat(cat.id)}
+                        className={`px-3 py-1 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                          galleryFilterCat === cat.id ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'
                         }`}
                       >
-                        <div className="flex items-center gap-3">
-                          <div className={`w-6 h-6 rounded-xl border-2 flex items-center justify-center ${
-                            isSelected ? 'border-emerald-500 bg-emerald-500 text-slate-950' : 'border-slate-700'
-                          }`}>
-                            {isSelected && <Check size={14} strokeWidth={3} />}
-                          </div>
-                          <div>
-                            <p className="font-extrabold text-white text-xs sm:text-sm">{s.name}</p>
-                            <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1 font-mono">
-                              <Clock size={11} className="text-emerald-400" />
-                              <span>{s.durationMinutes || 30} دقيقة</span>
-                            </p>
-                          </div>
-                        </div>
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
 
-                        <div className="text-left font-mono font-black text-emerald-400 text-sm sm:text-base">
-                          {s.price} <span className="text-xs font-normal text-slate-400">{currency}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
+                  <div className="grid grid-cols-2 gap-3 max-h-[52vh] overflow-y-auto pr-1">
+                    {salonGalleryItems
+                      .filter(g => galleryFilterCat === 'all' || g.category === galleryFilterCat)
+                      .map(item => {
+                        const linkedSrv = item.serviceId ? branchServices.find(s => s.id === item.serviceId) : null;
+                        const isPicked = selectedReferenceLook?.imageUrl === item.imageUrl;
+                        return (
+                          <div key={item.id} className={`bg-slate-900 border rounded-2xl overflow-hidden flex flex-col shadow-md transition-all ${
+                            isPicked ? 'border-indigo-400 ring-2 ring-indigo-500/30' : 'border-slate-800'
+                          }`}>
+                            <div className="aspect-square bg-slate-950 overflow-hidden">
+                              <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
+                            </div>
+                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                              <div>
+                                <p className="font-black text-xs text-white line-clamp-1">{item.title}</p>
+                                {linkedSrv && (
+                                  <p className="text-[10px] text-emerald-400 font-bold mt-0.5 truncate">
+                                    {linkedSrv.name} • {linkedSrv.price} {currency}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedReferenceLook({ imageUrl: item.imageUrl, title: item.title });
+                                  if (linkedSrv && !selectedServiceIds.includes(linkedSrv.id)) {
+                                    setSelectedServiceIds(prev => [...prev, linkedSrv.id]);
+                                  }
+                                  setStep1SubTab('services');
+                                }}
+                                className="w-full py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black cursor-pointer transition-colors"
+                              >
+                                {isPicked ? '✓ تم اختيار اللوك' : 'احجز هذا اللوك'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* SUB-TAB B: SERVICES LIST */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1">
+                    <button
+                      onClick={() => setSelectedCategory('all')}
+                      className={`px-3 py-1 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                        selectedCategory === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      الكل ({branchServices.length})
+                    </button>
+                    {categories.map(c => (
+                      <button
+                        key={c.id}
+                        onClick={() => setSelectedCategory(c.id)}
+                        className={`px-3 py-1 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                          selectedCategory === c.id ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                        }`}
+                      >
+                        {c.name}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
+                    {branchServices
+                      .filter(s => selectedCategory === 'all' || s.categoryId === selectedCategory)
+                      .map(s => {
+                        const isSelected = selectedServiceIds.includes(s.id);
+                        return (
+                          <div
+                            key={s.id}
+                            onClick={() => toggleService(s.id)}
+                            className={`bg-slate-900 border rounded-2xl p-3.5 flex items-center justify-between cursor-pointer transition-all shadow-md ${
+                              isSelected ? 'border-emerald-500 bg-emerald-950/20 ring-1 ring-emerald-500/30' : 'border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className={`w-6 h-6 rounded-xl border-2 flex items-center justify-center ${
+                                isSelected ? 'border-emerald-500 bg-emerald-500 text-slate-950' : 'border-slate-700'
+                              }`}>
+                                {isSelected && <Check size={14} strokeWidth={3} />}
+                              </div>
+                              <div>
+                                <p className="font-extrabold text-white text-xs sm:text-sm">{s.name}</p>
+                                <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1 font-mono">
+                                  <Clock size={11} className="text-emerald-400" />
+                                  <span>{s.durationMinutes || 30} دقيقة</span>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="text-left font-mono font-black text-emerald-400 text-sm sm:text-base">
+                              {s.price} <span className="text-xs font-normal text-slate-400">{currency}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </>
+              )}
 
               {/* Sticky Summary Bottom Bar */}
               {selectedServiceIds.length > 0 && (
                 <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl p-4 shadow-2xl space-y-3">
                   <div className="flex items-center justify-between text-xs font-bold">
                     <span className="text-slate-300">
-                      تم اختيار: <strong className="text-emerald-400">{selectedServiceIds.length} خدمات</strong> • {totalEstimatedDuration} دقيقة
+                      <strong className="text-emerald-400">{selectedServiceIds.length} خدمة</strong> • {totalEstimatedDuration} دقيقة
+                      {requiredBlockedMinutes > totalEstimatedDuration && (
+                        <span className="text-[10px] text-slate-400 mr-1">(يحجز {requiredBlockedMinutes} د)</span>
+                      )}
                     </span>
                     <span className="text-base font-black text-white font-mono">
-                      الإجمالي: <span className="text-emerald-400">{totalBookingPrice} {currency}</span>
+                      <span className="text-emerald-400">{totalBookingPrice} {currency}</span>
                     </span>
                   </div>
 
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setCurrentStep(3)}
-                      className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3 rounded-2xl text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <span>المتابعة لاختيار الموعد والخبير</span>
-                      <ChevronRight size={16} className="rotate-180" />
-                    </button>
-                  </div>
+                  <button
+                    onClick={() => setCurrentStep(2)}
+                    className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3 rounded-2xl text-xs shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>التالي: اختر الموعد والفني</span>
+                    <ChevronRight size={16} className="rotate-180" />
+                  </button>
                 </div>
               )}
             </div>
           )}
 
-          {/* ================= STEP 3: SELECT DATE, SPECIALIST & TIME ================= */}
-          {currentStep === 3 && (
+          {/* ================= STEP 2: SELECT DATE, AVAILABLE SPECIALIST & TIME ================= */}
+          {currentStep === 2 && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
@@ -1467,8 +1490,8 @@ export function ClientReservationPortal({
                   <span>اختر التاريخ والخبير والوقت</span>
                 </h3>
                 <button
-                  onClick={() => setCurrentStep(2)}
-                  className="text-xs text-slate-400 hover:text-white font-bold"
+                  onClick={() => setCurrentStep(1)}
+                  className="text-xs text-slate-400 hover:text-white font-bold cursor-pointer"
                 >
                   ‹ تعديل الخدمات
                 </button>
@@ -1483,7 +1506,7 @@ export function ClientReservationPortal({
                     return (
                       <button
                         key={d.iso}
-                        onClick={() => setSelectedDate(d.iso)}
+                        onClick={() => { setSelectedDate(d.iso); setSelectedTimeSlot(''); }}
                         className={`min-w-[65px] py-2 px-1 rounded-2xl text-center border transition-all cursor-pointer ${
                           isSelected 
                             ? 'bg-emerald-600 text-white border-emerald-500 shadow-lg shadow-emerald-600/30 scale-105' 
@@ -1499,104 +1522,60 @@ export function ClientReservationPortal({
                 </div>
               </div>
 
-              {/* 2. Specialist Selector */}
+              {/* 2. Specialist Selector (Hides staff on leave or weekly day off automatically!) */}
               <div>
-                <label className="block text-xs font-bold text-slate-400 mb-2">2. الخبير / الفني المفضل:</label>
+                <label className="block text-xs font-bold text-slate-400 mb-2">
+                  2. الخبير / الفني المتاح في هذا اليوم ({availableStaffForSelectedDate.length}):
+                </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {/* Any available option */}
                   <button
-                    onClick={() => setSelectedStaffId('any')}
-                    className={`p-3.5 rounded-3xl border text-right transition-all cursor-pointer flex items-center gap-3.5 ${
+                    onClick={() => { setSelectedStaffId('any'); setSelectedTimeSlot(''); }}
+                    className={`p-3 rounded-2xl border text-right transition-all cursor-pointer flex items-center gap-3 ${
                       selectedStaffId === 'any'
-                        ? 'bg-emerald-950/50 border-emerald-500 text-white ring-2 ring-emerald-500/40 shadow-lg shadow-emerald-950/50'
+                        ? 'bg-emerald-950/50 border-emerald-500 text-white ring-2 ring-emerald-500/40'
                         : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
                     }`}
                   >
-                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white shrink-0 shadow-md">
-                      <Star size={20} className="fill-white text-white" />
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white shrink-0">
+                      <Star size={18} className="fill-white text-white" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="font-black text-xs sm:text-sm text-emerald-400">أي خبير متاح (الأسرع)</p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">سيتم تعيين أقرب خبير متاح لتنفيذ خدماتك فوراً دون انتظار</p>
+                      <p className="font-black text-xs text-emerald-400">أي خبير متاح (الأسرع)</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">يعرض جميع الأوقات المتاحة لكامل مدة خدماتك</p>
                     </div>
                   </button>
 
-                  {/* Branch Employees with Photos & Bios */}
-                  {branchEmployees.map(emp => {
+                  {availableStaffForSelectedDate.map(emp => {
                     const isSelected = selectedStaffId === emp.id;
-                    const staffAvail = isStaffAvailableOnDate(emp, selectedDate, effectiveSettings);
-                    const isUnavailable = !staffAvail.available;
-
                     return (
                       <button
                         key={emp.id}
-                        disabled={isUnavailable}
-                        onClick={() => setSelectedStaffId(emp.id)}
-                        className={`p-3.5 rounded-3xl border text-right transition-all relative overflow-hidden flex flex-col justify-between ${
-                          isUnavailable
-                            ? 'bg-slate-900/40 border-slate-800/60 opacity-50 cursor-not-allowed'
-                            : isSelected
-                            ? 'bg-gradient-to-br from-slate-900 to-emerald-950/40 border-emerald-500 text-white ring-2 ring-emerald-500/40 shadow-lg shadow-emerald-950/50 cursor-pointer'
-                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700 cursor-pointer'
+                        onClick={() => { setSelectedStaffId(emp.id); setSelectedTimeSlot(''); }}
+                        className={`p-3 rounded-2xl border text-right transition-all flex items-center gap-3 cursor-pointer ${
+                          isSelected
+                            ? 'bg-gradient-to-br from-slate-900 to-emerald-950/40 border-emerald-500 text-white ring-2 ring-emerald-500/40'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
                         }`}
                       >
-                        <div className="flex items-center gap-3 w-full">
-                          {/* Employee Photo */}
-                          <div className="relative shrink-0">
-                            {emp.avatarUrl ? (
-                              <img
-                                src={emp.avatarUrl}
-                                alt={emp.name}
-                                className="w-12 h-12 rounded-2xl object-cover ring-2 ring-emerald-500/30 shadow-md"
-                              />
-                            ) : (
-                              <div className="w-12 h-12 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-black text-base shadow-inner">
-                                {emp.name.slice(0, 2)}
-                              </div>
-                            )}
-                            <div className={`absolute -bottom-1 -left-1 w-4 h-4 rounded-full border-2 border-slate-900 flex items-center justify-center text-[8px] font-black ${
-                              isUnavailable ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-slate-950'
-                            }`}>
-                              {isUnavailable ? <X size={8} /> : <Check size={8} />}
+                        <div className="shrink-0">
+                          {emp.avatarUrl ? (
+                            <img src={emp.avatarUrl} alt={emp.name} className="w-10 h-10 rounded-xl object-cover ring-1 ring-emerald-500/40" />
+                          ) : (
+                            <div className="w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 font-black text-sm">
+                              {emp.name.slice(0, 2)}
                             </div>
-                          </div>
-
-                          {/* Name & Role */}
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between">
-                              <h4 className="font-black text-xs sm:text-sm text-white truncate">{emp.name}</h4>
-                              {isUnavailable ? (
-                                <span className="bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-black px-2 py-0.5 rounded-full">
-                                  {staffAvail.reason || 'إجازة'}
-                                </span>
-                              ) : isSelected ? (
-                                <span className="bg-emerald-500 text-slate-950 text-[9px] font-black px-2 py-0.5 rounded-full flex items-center gap-1">
-                                  <Check size={9} />
-                                  <span>مختار</span>
-                                </span>
-                              ) : null}
-                            </div>
-                            <p className="text-[11px] text-emerald-400/90 font-bold mt-0.5 truncate">{emp.role || 'فني كوافير ومصفف'}</p>
-                            {emp.checkInTime && (
-                              <p className="text-[9px] text-slate-400 font-mono mt-0.5 flex items-center gap-1">
-                                <Clock size={10} className="text-slate-500" />
-                                <span>دوامه: من {emp.checkInTime} إلى {emp.checkOutTime || '22:00'}</span>
-                              </p>
-                            )}
-                          </div>
+                          )}
                         </div>
-
-                        {/* Public Bio / Client Note Note */}
-                        {emp.publicBio ? (
-                          <div className="mt-2.5 w-full bg-amber-500/10 border border-amber-500/20 rounded-2xl p-2 text-[10px] text-amber-200/90 font-medium leading-relaxed flex items-start gap-1.5">
-                            <Sparkles size={12} className="text-amber-400 shrink-0 mt-0.5" />
-                            <span className="line-clamp-2">{emp.publicBio}</span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <h4 className="font-black text-xs text-white truncate">{emp.name}</h4>
+                            {isSelected && <Check size={13} className="text-emerald-400 shrink-0" />}
                           </div>
-                        ) : (
-                          <div className="mt-2 text-[10px] text-slate-500 flex items-center gap-1">
-                            <span>كفاءة وخبرة عالية في تصفيف الشعر والعناية</span>
-                          </div>
-                        )}
+                          <p className="text-[10px] text-emerald-400/90 font-bold truncate">{emp.role || 'فني كوافير'}</p>
+                          <p className="text-[9px] text-slate-400 font-mono mt-0.5">
+                            دوام: {emp.checkInTime || '09:00'} - {emp.checkOutTime || '23:00'}
+                          </p>
+                        </div>
                       </button>
                     );
                   })}
@@ -1664,7 +1643,7 @@ export function ClientReservationPortal({
               {/* Confirm Step Button */}
               {selectedTimeSlot && (
                 <button
-                  onClick={() => setCurrentStep(4)}
+                  onClick={() => setCurrentStep(3)}
                   className="w-full mt-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black py-3.5 rounded-2xl text-xs shadow-xl shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <span>مراجعة وتأكيد الحجز</span>
@@ -1674,8 +1653,8 @@ export function ClientReservationPortal({
             </div>
           )}
 
-          {/* ================= STEP 4: FINAL CONFIRMATION ================= */}
-          {currentStep === 4 && (
+          {/* ================= STEP 3: FINAL CONFIRMATION ================= */}
+          {currentStep === 3 && (
             <div className="space-y-4">
               <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl p-5 shadow-2xl space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-3">
@@ -1684,12 +1663,22 @@ export function ClientReservationPortal({
                     <span>ملخص وتأكيد الحجز</span>
                   </h3>
                   <button
-                    onClick={() => setCurrentStep(3)}
-                    className="text-xs text-slate-400 hover:text-white font-bold"
+                    onClick={() => setCurrentStep(2)}
+                    className="text-xs text-slate-400 hover:text-white font-bold cursor-pointer"
                   >
                     ‹ تعديل الموعد
                   </button>
                 </div>
+
+                {selectedReferenceLook && (
+                  <div className="flex items-center gap-3 bg-indigo-950/50 border border-indigo-500/30 p-2.5 rounded-2xl">
+                    <img src={selectedReferenceLook.imageUrl} alt={selectedReferenceLook.title} className="w-12 h-12 rounded-xl object-cover border border-indigo-400/40 shrink-0" />
+                    <div>
+                      <span className="text-[10px] text-indigo-300 font-bold block">صورة القصة/اللوك المرفقة:</span>
+                      <span className="text-xs font-black text-white">{selectedReferenceLook.title}</span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Booking Summary Card */}
                 <div className="space-y-2.5 text-xs bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
@@ -1862,19 +1851,25 @@ export function ClientReservationPortal({
                     </div>
                   </div>
 
-                  {/* Cancel button if pending/confirmed */}
-                  {(b.status === 'pending' || b.status === 'confirmed') && onCancelBooking && (
-                    <button
-                      onClick={() => {
-                        if (confirm('هل ترغب في إلغاء هذا الحجز؟')) {
-                          onCancelBooking(b.id);
-                        }
-                      }}
-                      className="text-[11px] text-rose-400 hover:text-rose-300 font-bold hover:underline cursor-pointer"
-                    >
-                      إلغاء الموعد
-                    </button>
-                  )}
+                  {/* Cancel button if pending/confirmed (respects salon clientCancelMinHours and frees ALL reserved slots!) */}
+                  {(b.status === 'pending' || b.status === 'confirmed') && onCancelBooking && (() => {
+                    const cancelCheck = canClientCancelBooking(b);
+                    return cancelCheck.allowed ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirm('هل ترغب في إلغاء هذا الحجز؟ سيتم تفريغ الموعد للفني تلقائياً.')) {
+                            onCancelBooking(b.id);
+                          }
+                        }}
+                        className="text-[11px] text-rose-400 hover:text-rose-300 font-bold hover:underline cursor-pointer"
+                      >
+                        إلغاء الموعد
+                      </button>
+                    ) : cancelCheck.reason ? (
+                      <p className="text-[10px] text-slate-500 font-semibold">{cancelCheck.reason}</p>
+                    ) : null;
+                  })()}
                 </div>
               ))}
             </div>

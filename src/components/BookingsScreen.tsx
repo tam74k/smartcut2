@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   Booking, AppSettings, ServiceItem, Employee, Client, Branch, 
   AppUser, BlockedDateEntry, BlockedHourEntry, StaffUnavailabilityEntry,
-  AdvancePayment, Transaction, Product, BookingService, BookingRulesSettings, MakeupArtist
+  AdvancePayment, Transaction, Product, BookingService, BookingRulesSettings, MakeupArtist, SalonGalleryItem
 } from '../types';
 import { 
   Calendar as CalendarIcon, Plus, Printer, Edit2, X, ShoppingCart, 
@@ -12,8 +12,9 @@ import {
   CalendarOff, ShieldAlert, Trash2, Lock, ShieldCheck, Check,
   DollarSign, Wallet, CreditCard, Banknote, XCircle, FileSpreadsheet,
   MapPin, ShoppingBag, Package, Pencil, AlertTriangle, RotateCcw, CheckCircle,
-  Globe, Zap, Info, Tag, Landmark, BarChart3, ArrowLeft, Star, Gift
+  Globe, Zap, Info, Tag, Landmark, BarChart3, ArrowLeft, Star, Gift, Camera, Image as ImageIcon
 } from 'lucide-react';
+import { processImageFile } from '../utils/imageUpload';
 import { 
   isDateBlocked, isHourBlocked, isStaffAvailableOnDate, 
   isStaffAvailableAtTime, timeSlotToMinutes, generateSalonTimeSlots, 
@@ -407,7 +408,7 @@ export function BookingsScreen({
 
   // Booking Rules Modal State
   const [showRulesModal, setShowRulesModal] = useState(false);
-  const [rulesActiveTab, setRulesActiveTab] = useState<'blocked_dates' | 'blocked_hours' | 'staff_unavail' | 'capacity'>('capacity');
+  const [rulesActiveTab, setRulesActiveTab] = useState<'blocked_dates' | 'blocked_hours' | 'staff_unavail' | 'capacity' | 'gallery'>('capacity');
   
   // Forms inside rules modal
   const [blockDateInput, setBlockDateInput] = useState({ date: new Date().toISOString().split('T')[0], reason: 'عطلة رسمية / إغلاق للصيانة' });
@@ -415,10 +416,76 @@ export function BookingsScreen({
   const [staffUnavailInput, setStaffUnavailInput] = useState({ employeeId: employees[0]?.id || '', date: new Date().toISOString().split('T')[0], reason: 'إجازة خاصة' });
   
   // Advanced Booking Capacity & Timing Config
-  const [maxPerStaffInput, setMaxPerStaffInput] = useState<number>(settings.bookingRules?.maxBookingsPerHour || 1);
-  const [slotIntervalInput, setSlotIntervalInput] = useState<30 | 60>(settings.bookingRules?.slotIntervalMinutes || (settings.bookingRules?.maxBookingsPerHour === 1 ? 60 : 30));
+  const [maxPerStaffInput, setMaxPerStaffInput] = useState<number>(settings.bookingRules?.maxBookingsPerHour || 2);
+  const [slotIntervalInput, setSlotIntervalInput] = useState<15 | 30 | 60>((settings.bookingRules?.slotIntervalMinutes as 15 | 30 | 60) || 30);
+  const [clientCancelMinHoursInput, setClientCancelMinHoursInput] = useState<number>(settings.bookingRules?.clientCancelMinHours ?? 2);
   const [openingTimeInput, setOpeningTimeInput] = useState<string>(settings.bookingRules?.openingTime || '10:00');
   const [closingTimeInput, setClosingTimeInput] = useState<string>(settings.bookingRules?.closingTime || '23:00');
+
+  // Per-Salon Style Gallery (Lookbook) Management State (معزول تماماً لكل صالون)
+  const [galleryTitleInput, setGalleryTitleInput] = useState('');
+  const [galleryCategoryInput, setGalleryCategoryInput] = useState<SalonGalleryItem['category']>('haircut');
+  const [galleryServiceIdInput, setGalleryServiceIdInput] = useState('');
+  const [galleryImagePreview, setGalleryImagePreview] = useState('');
+  const [isUploadingGalleryPhoto, setIsUploadingGalleryPhoto] = useState(false);
+
+  const handleGalleryPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingGalleryPhoto(true);
+    try {
+      const processed = await processImageFile(file);
+      if (processed?.dataUrl) {
+        setGalleryImagePreview(processed.dataUrl);
+      } else if (typeof processed === 'string') {
+        setGalleryImagePreview(processed);
+      }
+    } catch (err) {
+      alert('تعذر معالجة الصورة، يرجى اختيار صورة بصيغة JPG أو PNG');
+    } finally {
+      setIsUploadingGalleryPhoto(false);
+    }
+  };
+
+  const handleAddGalleryItem = () => {
+    if (!galleryImagePreview) {
+      alert('يرجى رفع صورة القصة أو التسريحة أولاً');
+      return;
+    }
+    if (!galleryTitleInput.trim()) {
+      alert('يرجى كتابة عنوان مختصر للصورة (مثل: قصة كلاسيكية أو صبغة أشقر)');
+      return;
+    }
+    const newItem: SalonGalleryItem = {
+      id: 'gal-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      salonId: settings.salonId || '',
+      title: galleryTitleInput.trim(),
+      category: galleryCategoryInput,
+      imageUrl: galleryImagePreview,
+      serviceId: galleryServiceIdInput || undefined,
+      createdAt: new Date().toISOString()
+    };
+    const currentGallery = (settings.salonGallery || []).filter(g => !g.salonId || !settings.salonId || g.salonId === settings.salonId);
+    const updatedGallery = [newItem, ...currentGallery];
+    if (setSettings) {
+      const newSettings = { ...settings, salonGallery: updatedGallery };
+      setSettings(newSettings);
+      safeStorage.setAppSettings(newSettings);
+    }
+    setGalleryTitleInput('');
+    setGalleryServiceIdInput('');
+    setGalleryImagePreview('');
+  };
+
+  const handleDeleteGalleryItem = (itemId: string) => {
+    if (!window.confirm('هل ترغب في حذف هذه الصورة من معرض الصالون؟')) return;
+    const updatedGallery = (settings.salonGallery || []).filter(g => g.id !== itemId);
+    if (setSettings) {
+      const newSettings = { ...settings, salonGallery: updatedGallery };
+      setSettings(newSettings);
+      safeStorage.setAppSettings(newSettings);
+    }
+  };
 
   // Effective salon timezone from registered country / settings
   const effectiveSalonTz = useMemo(() => {
@@ -7106,6 +7173,7 @@ export function BookingsScreen({
             <div className="flex border-b border-slate-200 bg-slate-100/70 p-2 gap-2 overflow-x-auto">
               {[
                 { id: 'capacity', label: 'سعة الحجوزات ومواعيد العمل', icon: Clock },
+                { id: 'gallery', label: `معرض صور القصات (${(settings.salonGallery || []).length})`, icon: Camera },
                 { id: 'blocked_dates', label: 'إغلاق أيام كاملة', icon: CalendarDays },
                 { id: 'blocked_hours', label: 'إغلاق ساعات معينة', icon: Clock },
                 { id: 'staff_unavail', label: 'إجازات وعدم إتاحة موظف', icon: User }
@@ -7149,72 +7217,59 @@ export function BookingsScreen({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      {/* Option 1: 1 Booking Per Hour */}
-                      <label 
-                        onClick={() => {
-                          setMaxPerStaffInput(1);
-                          setSlotIntervalInput(60);
-                        }}
-                        className={`p-4 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3.5 ${
-                          maxPerStaffInput === 1 
-                            ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-600/20' 
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="maxPerStaff"
-                          checked={maxPerStaffInput === 1}
-                          onChange={() => {
-                            setMaxPerStaffInput(1);
-                            setSlotIntervalInput(60);
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {[
+                        { mins: 15 as const, cap: 4, title: 'كل 15 دقيقة', desc: 'دقة عالية — كل خدمة تحجز عدد الفترات المطابق لمدتها.' },
+                        { mins: 30 as const, cap: 2, title: 'كل 30 دقيقة (موصى به)', desc: 'مثال: خدمة 45 دقيقة تحجز فترتين (ساعة كاملة) وتُغلق النصف ساعة التالية تلقائياً.' },
+                        { mins: 60 as const, cap: 1, title: 'كل 60 دقيقة (ساعة)', desc: 'حجز واحد لكل ساعة مع إغلاق الساعات التالية إذا تجاوزت الخدمة 60 دقيقة.' }
+                      ].map(opt => (
+                        <label
+                          key={opt.mins}
+                          onClick={() => {
+                            setSlotIntervalInput(opt.mins);
+                            setMaxPerStaffInput(opt.cap);
                           }}
-                          className="mt-1 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <div>
-                          <p className="font-black text-sm text-slate-900 flex items-center gap-1.5">
-                            <span>1 حجز في الساعة (الافتراضي والموصى به)</span>
-                            <Star size={13} className="text-amber-500 fill-amber-500/20" />
-                          </p>
-                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                            تُغلق الساعة بالكامل للموظف عند حجزه وتظهر للعملاء بكلمة <span className="font-bold text-rose-600">"محجوزة"</span>، لمنع التزاحم وضمان راحة الخدمة.
-                          </p>
-                        </div>
-                      </label>
+                          className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-2.5 ${
+                            slotIntervalInput === opt.mins
+                              ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-600/20'
+                              : 'bg-white border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="slotInterval"
+                            checked={slotIntervalInput === opt.mins}
+                            onChange={() => {
+                              setSlotIntervalInput(opt.mins);
+                              setMaxPerStaffInput(opt.cap);
+                            }}
+                            className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <div>
+                            <p className="font-black text-xs sm:text-sm text-slate-900">{opt.title}</p>
+                            <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">{opt.desc}</p>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
 
-                      {/* Option 2: 2 Bookings Per Hour */}
-                      <label 
-                        onClick={() => {
-                          setMaxPerStaffInput(2);
-                          setSlotIntervalInput(30);
-                        }}
-                        className={`p-4 rounded-2xl border-2 cursor-pointer transition-all flex items-start gap-3.5 ${
-                          maxPerStaffInput === 2 
-                            ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-600/20' 
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
+                    {/* Client Self-Cancel Min Hours */}
+                    <div className="bg-white p-3.5 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-black text-slate-800">مهلة السماح للعميل بإلغاء الحجز أونلاين (بالساعات قبل الموعد):</p>
+                        <p className="text-[11px] text-slate-500">عند إلغاء الحجز تُفرَّغ جميع الفترات المحجوزة للفني تلقائياً (مثلاً فترتين لخدمة 45 دقيقة)</p>
+                      </div>
+                      <div className="flex items-center gap-2">
                         <input
-                          type="radio"
-                          name="maxPerStaff"
-                          checked={maxPerStaffInput === 2}
-                          onChange={() => {
-                            setMaxPerStaffInput(2);
-                            setSlotIntervalInput(30);
-                          }}
-                          className="mt-1 text-indigo-600 focus:ring-indigo-500"
+                          type="number"
+                          min={0}
+                          max={72}
+                          value={clientCancelMinHoursInput}
+                          onChange={e => setClientCancelMinHoursInput(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-20 bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-center text-sm font-black font-mono outline-none focus:border-indigo-600"
                         />
-                        <div>
-                          <p className="font-black text-sm text-slate-900 flex items-center gap-1.5">
-                            <span>2 حجز في الساعة (تقسيم نصف ساعة)</span>
-                            <Clock size={13} className="text-slate-400" />
-                          </p>
-                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                            يتم تقسيم كل ساعة إلى نصفين (كل 30 دقيقة)، مما يسمح للعميل باختيار موعد كل نصف ساعة وحجزين لنفس الموظف بالساعة.
-                          </p>
-                        </div>
-                      </label>
+                        <span className="text-xs font-bold text-slate-600">ساعة</span>
+                      </div>
                     </div>
                   </div>
 
@@ -7313,6 +7368,7 @@ export function BookingsScreen({
                         ...settings.bookingRules,
                         maxBookingsPerHour: maxPerStaffInput,
                         slotIntervalMinutes: slotIntervalInput,
+                        clientCancelMinHours: clientCancelMinHoursInput,
                         openingTime: openingTimeInput,
                         closingTime: closingTimeInput
                       };
@@ -7328,6 +7384,128 @@ export function BookingsScreen({
                     <Check size={18} />
                     <span>حفظ وتطبيق إعدادات السعة والمواعيد فوراً</span>
                   </button>
+                </div>
+              )}
+
+              {/* ================= TAB: SALON STYLE GALLERY (معزول لكل صالون) ================= */}
+              {rulesActiveTab === 'gallery' && (
+                <div className="space-y-5 animate-in fade-in duration-200">
+                  <div className="bg-slate-50 p-5 rounded-3xl border border-slate-200 space-y-4">
+                    <div>
+                      <h4 className="font-black text-sm text-slate-900 flex items-center gap-2">
+                        <Camera size={17} className="text-indigo-600" />
+                        <span>إضافة صورة لمعرض قصات وتسريحات وصبغات الصالون</span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-1">
+                        هذه الصور مرتبطة حصراً بصالونك ({settings.salonName || 'الصالون الحالي'}) ولا تظهر لأي صالون آخر، وتساعد العميل في اختيار اللوك المطلوب وحجزه مباشرة.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">عنوان القصة / التسريحة *</label>
+                        <input
+                          type="text"
+                          value={galleryTitleInput}
+                          onChange={e => setGalleryTitleInput(e.target.value)}
+                          placeholder="مثال: تدرج فرنسي / صبغة أشقر رمادي..."
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-indigo-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">التصنيف</label>
+                        <select
+                          value={galleryCategoryInput}
+                          onChange={e => setGalleryCategoryInput(e.target.value as SalonGalleryItem['category'])}
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-indigo-600"
+                        >
+                          <option value="haircut">قصات شعر</option>
+                          <option value="hairstyle">تسريحات وويفي</option>
+                          <option value="coloring">صبغات وعلاجات</option>
+                          <option value="makeup">ميكب وعرائس</option>
+                          <option value="skincare">عناية بالبشرة</option>
+                          <option value="nails">أظافر</option>
+                          <option value="other">أخرى</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">ربط بخدمة (اختياري لزر «احجز هذا اللوك»)</label>
+                        <select
+                          value={galleryServiceIdInput}
+                          onChange={e => setGalleryServiceIdInput(e.target.value)}
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-indigo-600"
+                        >
+                          <option value="">بدون ربط بخدمة محددة</option>
+                          {services.filter(s => s.isActive !== false).map(s => (
+                            <option key={s.id} value={s.id}>{s.name} ({s.price} {settings.currency})</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="px-4 py-2.5 rounded-xl bg-white hover:bg-indigo-50 border-2 border-dashed border-indigo-300 text-indigo-700 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors">
+                        <ImageIcon size={15} />
+                        <span>{isUploadingGalleryPhoto ? 'جاري ضغط الصورة...' : (galleryImagePreview ? 'تغيير الصورة' : 'اختر صورة من الجهاز')}</span>
+                        <input type="file" accept="image/*" onChange={handleGalleryPhotoFileChange} className="hidden" />
+                      </label>
+
+                      {galleryImagePreview && (
+                        <img src={galleryImagePreview} alt="preview" className="w-16 h-16 rounded-xl object-cover border border-slate-300 shadow-xs" />
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={!galleryImagePreview || !galleryTitleInput.trim()}
+                        onClick={handleAddGalleryItem}
+                        className="mr-auto px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition-all"
+                      >
+                        <Plus size={15} />
+                        <span>إضافة للمعرض وحفظ</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Current Salon Gallery Grid */}
+                  <div>
+                    <h5 className="font-black text-xs text-slate-700 mb-3">
+                      الصور المسجلة حالياً في معرض الصالون ({(settings.salonGallery || []).length}):
+                    </h5>
+                    {(settings.salonGallery || []).length === 0 ? (
+                      <div className="text-center py-10 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-slate-400 text-xs font-bold">
+                        لا توجد صور في معرض الصالون بعد — أضف صوراً للقصات والتسريحات لتظهر لعملائك في صفحة الحجز الأونلاين.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                        {(settings.salonGallery || []).map(item => {
+                          const linkedSrv = item.serviceId ? services.find(s => s.id === item.serviceId) : null;
+                          return (
+                            <div key={item.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs flex flex-col group">
+                              <div className="relative aspect-square bg-slate-100 overflow-hidden">
+                                <img src={item.imageUrl} alt={item.title} className="w-full h-full object-cover" />
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteGalleryItem(item.id)}
+                                  className="absolute top-2 left-2 w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white flex items-center justify-center shadow-md cursor-pointer transition-all"
+                                  title="حذف الصورة"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                              <div className="p-2.5 space-y-1">
+                                <p className="font-black text-xs text-slate-900 truncate">{item.title}</p>
+                                {linkedSrv && (
+                                  <p className="text-[10px] font-bold text-indigo-700 truncate">
+                                    الخدمة: {linkedSrv.name}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

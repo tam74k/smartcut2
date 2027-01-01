@@ -1403,6 +1403,9 @@ export const DB = {
       res.showTechnicianOnInvoice = uiSet.showTechnicianOnInvoice !== undefined ? toBool(uiSet.showTechnicianOnInvoice) : false;
       res.idleLogoutMinutes = Number(uiSet.idleLogoutMinutes ?? 0) || 0;
       res.posItemOrderByBranch = (uiSet.posItemOrderByBranch && typeof uiSet.posItemOrderByBranch === 'object') ? uiSet.posItemOrderByBranch : {};
+      res.salonGallery = Array.isArray(uiSet.salonGallery)
+        ? uiSet.salonGallery.filter((g: any) => !g?.salonId || g.salonId === validSalonId)
+        : [];
 
       // ربط حقل evolution_api_url في جدول app_settings بشكل مباشر وصريح
       res.evolutionApiUrl = data.evolution_api_url || res.evolutionApiUrl || (data as any)?.evolutionApiUrl || null;
@@ -1499,6 +1502,9 @@ export const DB = {
         posItemOrderByBranch: (settings.posItemOrderByBranch && typeof settings.posItemOrderByBranch === 'object')
           ? { ...(existingUiSettings.posItemOrderByBranch || {}), ...settings.posItemOrderByBranch }
           : (existingUiSettings.posItemOrderByBranch || {}),
+        salonGallery: Array.isArray(settings.salonGallery)
+          ? settings.salonGallery.map((g: any) => ({ ...g, salonId: validSalonId }))
+          : (Array.isArray(existingUiSettings.salonGallery) ? existingUiSettings.salonGallery : []),
         hrSettings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null,
         hr_settings: settings.hrSettings || settings.hr_settings || existingUiSettings.hrSettings || existingUiSettings.hr_settings || existing?.hr_settings || null
       };
@@ -1836,6 +1842,55 @@ export const DB = {
   },
 
   // ---- حسابات بوابة حجز العملاء (Client Portal Accounts) ----
+  async fetchClientPortalAccountByPhone(phone: string) {
+    const cleanDigits = (phone || '').trim().replace(/\D/g, '');
+    if (!cleanDigits) return null;
+
+    const client = sb();
+    try {
+      if (client) {
+        const { data, error } = await client
+          .from('client_portal_accounts')
+          .select('*')
+          .or(`phone.eq.${cleanDigits},username.eq.${cleanDigits}`)
+          .limit(5);
+
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const matched = data.find((row: any) =>
+            (row.phone || '').replace(/\D/g, '') === cleanDigits ||
+            (row.username || '').replace(/\D/g, '') === cleanDigits
+          ) || data[0];
+          const acc = toCamel(matched);
+          if (matched.password_hash) acc.password = matched.password_hash;
+          return acc;
+        }
+      }
+    } catch (e) {
+      console.warn('DB.fetchClientPortalAccountByPhone error:', e);
+    }
+
+    try {
+      const saved = localStorage.getItem('smartcut_client_accounts');
+      if (saved) {
+        const list = JSON.parse(saved);
+        if (Array.isArray(list)) {
+          const found = list.find((a: any) =>
+            (a.phone || '').replace(/\D/g, '') === cleanDigits ||
+            (a.username || '').replace(/\D/g, '') === cleanDigits
+          );
+          if (found) return found;
+        }
+      }
+    } catch (e) {}
+
+    return null;
+  },
+
+  async checkClientPhoneAvailable(phone: string): Promise<boolean> {
+    const existing = await this.fetchClientPortalAccountByPhone(phone);
+    return !existing;
+  },
+
   async fetchClientPortalAccountByUsername(username: string) {
     const cleanUsername = (username || '').trim().toLowerCase();
     if (!cleanUsername) return null;

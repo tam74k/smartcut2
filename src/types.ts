@@ -157,9 +157,21 @@ export interface StaffUnavailabilityEntry {
   reason?: string;
 }
 
+export interface SalonGalleryItem {
+  id: string;
+  salonId: string;
+  title: string;
+  category: 'haircut' | 'hairstyle' | 'coloring' | 'makeup' | 'skincare' | 'nails' | 'other';
+  imageUrl: string;
+  serviceId?: string;
+  description?: string;
+  createdAt: string;
+}
+
 export interface BookingRulesSettings {
   maxBookingsPerHour?: number; // سعة الحجوزات للموظف الواحد في الساعة (1 أو 2)
-  slotIntervalMinutes?: 30 | 60; // تقسيم الساعات: كل 30 دقيقة أو كل 60 دقيقة
+  slotIntervalMinutes?: 15 | 30 | 60; // تقسيم الساعات: كل 15 أو 30 أو 60 دقيقة (الافتراضي: 30)
+  clientCancelMinHours?: number; // أقل مهلة بالساعات قبل الموعد للسماح للعميل بإلغاء الحجز أونلاين (الافتراضي: 2)
   openingTime?: string; // وقت فتح الصالون (مثال: "09:00" أو "10:00")
   closingTime?: string; // موعد إغلاق الصالون (مثال: "23:00" أو "00:00")
   blockedDates?: BlockedDateEntry[];
@@ -849,6 +861,7 @@ export interface BookingService {
   technicianId: string; 
   technicianName: string; 
   price: number; 
+  durationMinutes?: number; // مدة تنفيذ الخدمة بالدقائق لاحتساب حجز الفترات تلقائياً
   quantity?: number;
   discount?: number;
   type?: 'service' | 'product';
@@ -905,6 +918,9 @@ export interface Booking {
   advancePayments: AdvancePayment[]; 
   services: BookingService[]; 
   totalAmount: number; 
+  totalDurationMinutes?: number; // إجمالي مدة تنفيذ خدمات الحجز بالدقائق
+  referencePhotoUrl?: string; // صورة القصة/التسريحة المرجعية المختارة من معرض الصالون
+  referenceStyleTitle?: string; // عنوان القصة/التسريحة المختارة من المعرض
   notes?: string;
   internalNotes?: string; // ملاحظات داخلية خاصة بالإدارة لا تظهر للعميل
   source?: 'online' | 'pos' | 'phone';
@@ -1134,6 +1150,7 @@ export interface AppSettings {
   showTechnicianOnInvoice?: boolean; // إظهار اسم الفني/الموظف منفذ الخدمة في فاتورة العميل (الافتراضي: لا)
   idleLogoutMinutes?: number; // مدة الخمول بالدقائق قبل تسجيل الخروج التلقائي (0 = معطل)
   posItemOrderByBranch?: Record<string, string[]>; // ترتيب الخدمات والمنتجات المخصص في نقطة البيع لكل فرع على حدة
+  salonGallery?: SalonGalleryItem[]; // معرض صور القصات والتسريحات والصبغات المعزول لكل صالون
   printAutomatically: boolean;
   // Network / Kiosk Thermal Printer Settings (إعدادات طابعة الانتظار بالشبكة)
   thermalPrinterIp?: string; // عنوان IP الخاص بالطابعة أو الجهاز المتصل بها في الشبكة
@@ -1221,6 +1238,7 @@ export interface InvoiceItem {
   serviceName: string; 
   technicianName: string; 
   price: number; 
+  durationMinutes?: number; // مدة تنفيذ الخدمة بالدقائق لاحتساب حجز الفترات تلقائياً
   quantity?: number; 
   employeeId?: string; 
   referralEmployeeId?: string; // موظف الإحالة / فتح الشغل
