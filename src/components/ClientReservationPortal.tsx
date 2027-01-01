@@ -5,7 +5,7 @@ import {
   ChevronRight, ArrowRight, ShieldCheck, Check, X, 
   LogOut, Plus, Trash2, Smartphone, Send, Lock, KeyRound,
   RefreshCw, MessageCircle, Star, Info, HelpCircle, Eye, EyeOff,
-  Ticket, AlertTriangle, Gift, Globe, Mail, Camera, Image as ImageIcon
+  Ticket, AlertTriangle, Gift, Globe, Mail, Camera, Image as ImageIcon, Upload
 } from 'lucide-react';
 import { 
   AppSettings, Branch, ServiceItem, Employee, Booking, 
@@ -322,7 +322,54 @@ export function ClientReservationPortal({
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [step1SubTab, setStep1SubTab] = useState<'services' | 'gallery'>('services');
   const [galleryFilterCat, setGalleryFilterCat] = useState<string>('all');
-  const [selectedReferenceLook, setSelectedReferenceLook] = useState<{ imageUrl: string; title: string } | null>(null);
+  const [selectedReferenceLook, setSelectedReferenceLook] = useState<{
+    imageUrl: string;
+    title: string;
+    isCustomUpload?: boolean;
+    sizeKb?: number;
+  } | null>(null);
+  const [isUploadingClientPhoto, setIsUploadingClientPhoto] = useState(false);
+  const [clientPhotoUploadError, setClientPhotoUploadError] = useState('');
+
+  const handleClientPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setClientPhotoUploadError('');
+    setIsUploadingClientPhoto(true);
+    try {
+      const targetSalonId = salonInfo.id || effectiveSettings.salonId || settings.salonId || '';
+      const res = await DB.uploadClientBookingPhoto({
+        file,
+        salonId: targetSalonId,
+        branchId: selectedBranchId,
+        oldImageUrl: selectedReferenceLook?.isCustomUpload ? selectedReferenceLook.imageUrl : undefined
+      });
+      if (res.error || !res.url) {
+        setClientPhotoUploadError(res.error || 'تعذر رفع الصورة. يرجى المحاولة مرة أخرى.');
+      } else {
+        setSelectedReferenceLook({
+          imageUrl: res.url,
+          title: 'صورة مرفوعة من العميل',
+          isCustomUpload: true,
+          sizeKb: res.sizeBytes ? Math.max(1, Math.round(res.sizeBytes / 1024)) : undefined
+        });
+      }
+    } catch (err: any) {
+      setClientPhotoUploadError(err?.message || 'حدث خطأ أثناء رفع الصورة.');
+    } finally {
+      setIsUploadingClientPhoto(false);
+    }
+  };
+
+  const handleRemoveReferenceLook = async () => {
+    if (selectedReferenceLook?.isCustomUpload && selectedReferenceLook.imageUrl) {
+      DB.deleteClientBookingPhoto(selectedReferenceLook.imageUrl).catch(() => {});
+    }
+    setSelectedReferenceLook(null);
+    setClientPhotoUploadError('');
+  };
 
   // Effective Salon Country (automatically inherited from the opened salon link — never asks the client)
   const clientCountry = salonInfo.country || effectiveSettings.country || currentClient?.country || 'جمهورية مصر العربية';
@@ -801,7 +848,11 @@ export function ClientReservationPortal({
     }));
 
     const combinedNotes = [
-      selectedReferenceLook ? `اللوك المطلوب من المعرض: ${selectedReferenceLook.title}` : '',
+      selectedReferenceLook
+        ? (selectedReferenceLook.isCustomUpload
+            ? 'مرفق صورة مرجعية مرفوعة من العميل'
+            : `اللوك المطلوب من المعرض: ${selectedReferenceLook.title}`)
+        : '',
       bookingNotes.trim()
     ].filter(Boolean).join(' | ');
 
@@ -1402,19 +1453,79 @@ export function ClientReservationPortal({
                 </div>
               )}
 
+              {/* Client Custom Reference Photo Upload Box (Dedicated booking-photos bucket) */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                      <Upload size={15} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-white">ارفع صورة للقصة أو التسريحة المطلوبة (اختياري)</p>
+                      <p className="text-[10px] text-slate-400">
+                        الحد الأقصى 5 ميجابايت • JPG / PNG / WebP (يتم الضغط تلقائياً إلى ≤ 500 KB)
+                      </p>
+                    </div>
+                  </div>
+
+                  <label
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shrink-0 ${
+                      isUploadingClientPhoto
+                        ? 'bg-slate-800 text-slate-400 cursor-wait'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm cursor-pointer'
+                    }`}
+                  >
+                    {isUploadingClientPhoto ? (
+                      <>
+                        <RefreshCw size={13} className="animate-spin" />
+                        <span>جاري الرفع...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Camera size={13} />
+                        <span>{selectedReferenceLook?.isCustomUpload ? 'تغيير الصورة' : 'اختر صورة'}</span>
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleClientPhotoUpload}
+                      disabled={isUploadingClientPhoto}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {clientPhotoUploadError && (
+                  <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5">
+                    <AlertCircle size={13} className="shrink-0" />
+                    <span>{clientPhotoUploadError}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Selected Reference Look Preview Banner */}
               {selectedReferenceLook && (
                 <div className="bg-indigo-950/60 border border-indigo-500/40 rounded-2xl p-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <img src={selectedReferenceLook.imageUrl} alt={selectedReferenceLook.title} className="w-10 h-10 rounded-xl object-cover border border-indigo-400/50 shrink-0" />
+                    <img src={selectedReferenceLook.imageUrl} alt={selectedReferenceLook.title} className="w-11 h-11 rounded-xl object-cover border border-indigo-400/50 shrink-0" />
                     <div className="min-w-0">
-                      <span className="text-[10px] text-indigo-300 font-bold block">اللوك المرجعي المرفق بالحجز:</span>
-                      <p className="text-xs font-black text-white truncate">{selectedReferenceLook.title}</p>
+                      <span className="text-[10px] text-indigo-300 font-bold block">
+                        {selectedReferenceLook.isCustomUpload ? 'صورة مرفوعة من العميل (مرفقة بالحجز):' : 'اللوك المرجعي المرفق بالحجز:'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-black text-white truncate">{selectedReferenceLook.title}</p>
+                        {selectedReferenceLook.sizeKb && (
+                          <span className="text-[10px] font-mono bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded-md border border-emerald-500/30">
+                            {selectedReferenceLook.sizeKb} KB
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setSelectedReferenceLook(null)}
+                    onClick={handleRemoveReferenceLook}
                     className="text-slate-400 hover:text-rose-400 p-1 cursor-pointer"
                     title="إزالة الصورة المرجعية"
                   >

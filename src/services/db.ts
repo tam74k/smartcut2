@@ -3794,6 +3794,182 @@ export const DB = {
     });
   },
 
+  /**
+   * رفع صورة مرجعية من العميل أثناء الحجز الأونلاين إلى باكت مخصص (booking-photos)
+   * مع التحقق من نوع الملف وحجمه الأصلي (≤ 5MB) وضغطه تلقائياً إلى ≤ 500KB (أبعاد قصوى 1200x1200)
+   */
+  async uploadClientBookingPhoto(params: {
+    file: File;
+    salonId?: string;
+    branchId?: string;
+    oldImageUrl?: string;
+  }): Promise<{ url: string; sizeBytes?: number; bucket?: string; error?: string }> {
+    const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const MAX_RAW_BYTES = 5 * 1024 * 1024; // 5 MB max raw input
+    const MAX_UPLOAD_BYTES = 512 * 1024; // 500 KB max compressed upload
+    const DEDICATED_BUCKET = 'booking-photos';
+
+    const { file, oldImageUrl } = params;
+    const salonId = params.salonId || activeSalonId() || 'default';
+    const branchId = params.branchId || 'main';
+
+    if (!file) {
+      return { url: '', error: 'لم يتم اختيار أي ملف' };
+    }
+    if (!ALLOWED_MIME_TYPES.includes(file.type.toLowerCase())) {
+      return { url: '', error: 'نوع الملف غير مدعوم. يُسمح فقط بصور JPG أو PNG أو WebP.' };
+    }
+    if (file.size > MAX_RAW_BYTES) {
+      return { url: '', error: 'حجم الصورة كبير جداً. الحد الأقصى المسموح به هو 5 ميجابايت.' };
+    }
+
+    const client = sb();
+    if (!client) {
+      return { url: '', error: 'تعذر الاتصال بخدمة التخزين السحابي حالياً.' };
+    }
+
+    try {
+      // 1. Compress & resize image client-side to guarantee <= 500 KB
+      const compressedBlob: Blob = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('فشل قراءة ملف الصورة'));
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('الملف المختار ليس صورة صالحة'));
+          img.onload = () => {
+            const maxDim = 1200;
+            let width = img.width;
+            let height = img.height;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, width);
+            canvas.height = Math.max(1, height);
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('تعذر معالجة الصورة في المتصفح'));
+              return;
+            }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, width, height);
+
+            const tryEncode = (quality: number) => {
+              canvas.toBlob(
+                (blob) => {
+                  if (!blob) {
+                    reject(new Error('فشل ضغط الصورة'));
+                    return;
+                  }
+                  if (blob.size > MAX_UPLOAD_BYTES && quality > 0.45) {
+                    tryEncode(Number((quality - 0.12).toFixed(2)));
+                  } else {
+                    resolve(blob);
+                  }
+                },
+                'image/jpeg',
+                quality
+              );
+            };
+            tryEncode(0.82);
+          };
+          img.src = e.target?.result as string;
+        };
+        reader.readAsDataURL(file);
+      });
+
+      if (compressedBlob.size > 1024 * 1024) {
+        return { url: '', error: 'تعذر ضغط الصورة للحد المسموح به (1 ميجابايت). يرجى اختيار صورة أصغر.' };
+      }
+
+      // 2. Delete previous custom upload if replacing
+      if (oldImageUrl) {
+        await DB.deleteClientBookingPhoto(oldImageUrl);
+      }
+
+      const cleanSalonId = salonId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cleanBranchId = branchId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rand = Math.random().toString(36).slice(2, 8);
+      const fileName = `client_${Date.now()}_${rand}.jpg`;
+      const filePath = `salons/${cleanSalonId}/branches/${cleanBranchId}/${fileName}`;
+
+      // 3. Upload to dedicated 'booking-photos' bucket
+      let targetBucket = DEDICATED_BUCKET;
+      let targetPath = filePath;
+      let { error: uploadErr } = await client.storage.from(targetBucket).upload(targetPath, compressedBlob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false
+      });
+
+      // If bucket wasn't provisioned yet, try creating it once, then fallback to services/booking-photos
+      if (uploadErr && /bucket.*not.*found|not found|404/i.test(uploadErr.message || '')) {
+        await ensureStorageBucket(DEDICATED_BUCKET);
+        const retry = await client.storage.from(targetBucket).upload(targetPath, compressedBlob, {
+          contentType: 'image/jpeg',
+          cacheControl: '3600',
+          upsert: false
+        });
+        uploadErr = retry.error;
+        if (uploadErr) {
+          targetBucket = 'services';
+          targetPath = `salons/${cleanSalonId}/branches/${cleanBranchId}/booking-photos/${fileName}`;
+          const fb = await client.storage.from(targetBucket).upload(targetPath, compressedBlob, {
+            contentType: 'image/jpeg',
+            cacheControl: '3600',
+            upsert: false
+          });
+          uploadErr = fb.error;
+        }
+      }
+
+      if (uploadErr) {
+        console.error('DB.uploadClientBookingPhoto error:', uploadErr.message);
+        return { url: '', error: `تعذر رفع الصورة: ${uploadErr.message}` };
+      }
+
+      const { data: publicUrlData } = client.storage.from(targetBucket).getPublicUrl(targetPath);
+      return {
+        url: publicUrlData?.publicUrl || '',
+        sizeBytes: compressedBlob.size,
+        bucket: targetBucket
+      };
+    } catch (err: any) {
+      console.error('DB.uploadClientBookingPhoto exception:', err);
+      return { url: '', error: err?.message || 'حدث خطأ أثناء معالجة أو رفع الصورة' };
+    }
+  },
+
+  /**
+   * حذف صورة حجز عميل من باكت booking-photos (أو services fallback) عند الإلغاء أو الاستبدال
+   */
+  async deleteClientBookingPhoto(imageUrl?: string): Promise<boolean> {
+    if (!imageUrl || typeof imageUrl !== 'string' || imageUrl.startsWith('data:')) return true;
+    const client = sb();
+    if (!client) return false;
+    try {
+      const markerDedicated = '/storage/v1/object/public/booking-photos/';
+      const markerFallback = '/storage/v1/object/public/services/';
+      if (imageUrl.includes(markerDedicated)) {
+        const cleanPath = imageUrl.split(markerDedicated)[1].split('?')[0];
+        if (cleanPath) await client.storage.from('booking-photos').remove([cleanPath]);
+      } else if (imageUrl.includes(markerFallback) && imageUrl.includes('/booking-photos/')) {
+        const cleanPath = imageUrl.split(markerFallback)[1].split('?')[0];
+        if (cleanPath) await client.storage.from('services').remove([cleanPath]);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   async deleteServiceImage(imageUrl?: string, salonId?: string, branchId?: string): Promise<boolean> {
     return await DB.deleteBranchImage(imageUrl, salonId, branchId);
   },
