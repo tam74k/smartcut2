@@ -3994,15 +3994,15 @@ export function POSScreen({
         )}
 
         {/* Search & Action Bar - زر قائمة إجراءات على يمين خانة البحث */}
-        <div className="flex items-center gap-1.5 sm:gap-2 mb-3 lg:mb-4 w-full flex-nowrap overflow-x-visible">
+        <div className="flex items-center gap-1.5 mb-2 w-full flex-nowrap overflow-x-visible">
           {/* زر فاتورة جديدة - يظهر قبل زر إجراءات */}
           <button
             type="button"
             onClick={handleNewInvoice}
-            className="h-10 bg-emerald-600 hover:bg-emerald-500 text-white px-3 sm:px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-700/25 border border-emerald-700 transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
+            className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-sm shadow-emerald-700/20 border border-emerald-700 transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
             title="بدء فاتورة جديدة (سيتم تعليق الفاتورة الحالية تلقائياً إن وجدت)"
           >
-            <FilePlus2 size={16} className="shrink-0 text-emerald-100" />
+            <FilePlus2 size={13} className="shrink-0 text-emerald-100" />
             <span>فاتورة جديدة</span>
           </button>
 
@@ -4011,12 +4011,12 @@ export function POSScreen({
             <button
               type="button"
               onClick={() => setIsActionsMenuOpen(prev => !prev)}
-              className="h-10 bg-indigo-700 hover:bg-indigo-800 text-white px-3.5 sm:px-4 rounded-xl text-xs font-black flex items-center gap-2 shadow-md shadow-indigo-700/25 border border-indigo-800 transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+              className="h-8 bg-indigo-700 hover:bg-indigo-800 text-white px-2.5 sm:px-3 rounded-lg text-[11px] font-black flex items-center gap-1.5 shadow-sm shadow-indigo-700/20 border border-indigo-800 transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
               title="قائمة إجراءات سريعة (سلف، إجازات، خصومات، مكافآت، مصروفات، دوام)"
             >
-              <SlidersHorizontal size={16} className="shrink-0 text-amber-300 stroke-[2.5]" />
+              <SlidersHorizontal size={13} className="shrink-0 text-amber-300 stroke-[2.5]" />
               <span className="text-white font-black tracking-wide">إجراءات</span>
-              <ChevronDown size={14} className={`text-indigo-200 transition-transform duration-200 ${isActionsMenuOpen ? 'rotate-180' : ''}`} />
+              <ChevronDown size={12} className={`text-indigo-200 transition-transform duration-200 ${isActionsMenuOpen ? 'rotate-180' : ''}`} />
             </button>
 
             {/* Dropdown Menu */}
@@ -4160,12 +4160,12 @@ export function POSScreen({
           </div>
 
           {/* خانة البحث المرنة بحيث تملأ المساحة المتاحة دون دفع الأزرار */}
-          <div className="relative flex-1 min-w-[130px] sm:min-w-[160px] max-w-xs">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+          <div className="relative flex-1 min-w-[120px] sm:min-w-[150px] max-w-xs">
+            <Search className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
             <input 
               type="text"
               placeholder="ابحث بالاسم، السعر، أو الباركود..."
-              className="w-full h-10 bg-white border border-slate-200 rounded-xl pr-8 pl-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-xs text-slate-700 truncate"
+              className="w-full h-8 bg-white border border-slate-200 rounded-lg pr-7 pl-2 text-[11px] focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-xs text-slate-700 truncate"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
@@ -4180,10 +4180,10 @@ export function POSScreen({
                 setPosReturnSearch('');
                 setShowPOSReturnInvoicePicker(true);
               }}
-              className="h-10 bg-rose-700 hover:bg-rose-800 text-white px-3 sm:px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-rose-700/25 border border-rose-800 transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
+              className="h-8 bg-rose-700 hover:bg-rose-800 text-white px-2.5 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-sm shadow-rose-700/20 border border-rose-800 transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
               title="مرتجع مبيعات - تسجيل مرتجع لفاتورة وطباعة إشعار دائن"
             >
-              <RotateCcw size={15} className="shrink-0 text-rose-100" />
+              <RotateCcw size={13} className="shrink-0 text-rose-100" />
               <span>مرتجع</span>
             </button>
           )}
@@ -4192,10 +4192,10 @@ export function POSScreen({
           <button
             type="button"
             onClick={() => setShowDailyReportModal(true)}
-            className="h-10 bg-white hover:bg-slate-100 border border-black text-black px-2.5 sm:px-3 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
+            className="h-8 bg-white hover:bg-slate-100 border border-black text-black px-2.5 rounded-lg text-[11px] font-black flex items-center gap-1 shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95"
             title="عرض وطباعة تقرير أعمال اليوم بالكامل"
           >
-            <TableProperties size={15} className="text-black shrink-0" />
+            <TableProperties size={13} className="text-black shrink-0" />
             <span>تقرير اليومية</span>
           </button>
 
@@ -4204,11 +4204,11 @@ export function POSScreen({
             <button
               type="button"
               onClick={handleOpenPreferencesModal}
-              className="h-10 max-h-10 flex-1 min-w-[200px] max-w-md flex items-center gap-2 px-2.5 py-1 rounded-xl bg-amber-50/90 hover:bg-amber-100/80 border border-amber-300 text-amber-950 text-right shadow-2xs transition-colors cursor-pointer overflow-hidden"
+              className="h-8 max-h-8 flex-1 min-w-[180px] max-w-md flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-amber-50/90 hover:bg-amber-100/80 border border-amber-300 text-amber-950 text-right shadow-2xs transition-colors cursor-pointer overflow-hidden"
               title={selectedClient.preferences.generalNotes.trim()}
             >
-              <MessageSquare size={14} className="text-amber-600 shrink-0" />
-              <p className="flex-1 min-w-0 text-[11px] leading-[14px] font-bold text-amber-950 line-clamp-2 overflow-hidden">
+              <MessageSquare size={12} className="text-amber-600 shrink-0" />
+              <p className="flex-1 min-w-0 text-[10px] leading-[12px] font-bold text-amber-950 line-clamp-2 overflow-hidden">
                 {selectedClient.preferences.generalNotes.trim()}
               </p>
             </button>
@@ -4217,36 +4217,36 @@ export function POSScreen({
 
         
         {/* Type Toggle & Multi-Pricing Radio & Bulk Barber Assignment */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 lg:mb-4 bg-white p-2 rounded-xl shadow-sm border border-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2 bg-white px-2 py-1.5 rounded-xl shadow-xs border border-slate-100">
           {/* تصغير زري الخدمات والمنتجات ومستوى السعر */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1">
               <button 
                 type="button"
                 onClick={() => { setItemTypeFilter('service'); setSelectedCategory('all'); }} 
-                className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm rounded-lg font-bold transition-all flex justify-center items-center gap-1.5 cursor-pointer ${itemTypeFilter === 'service' ? 'bg-primary text-white shadow-md' : 'text-slate-600 bg-slate-50 hover:bg-slate-100'}`}
+                className={`px-2.5 py-1 text-[11px] rounded-lg font-bold transition-all flex justify-center items-center gap-1 cursor-pointer ${itemTypeFilter === 'service' ? 'bg-primary text-white shadow-sm' : 'text-slate-600 bg-slate-50 hover:bg-slate-100'}`}
               >
-                <Scissors size={isMultiPricingEnabled ? 15 : 18} /> الخدمات
+                <Scissors size={13} /> الخدمات
               </button>
               <button 
                 type="button"
                 onClick={() => { setItemTypeFilter('product'); setSelectedCategory('all'); }} 
-                className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm rounded-lg font-bold transition-all flex justify-center items-center gap-1.5 cursor-pointer ${itemTypeFilter === 'product' ? 'bg-primary text-white shadow-md' : 'text-slate-600 bg-slate-50 hover:bg-slate-100'}`}
+                className={`px-2.5 py-1 text-[11px] rounded-lg font-bold transition-all flex justify-center items-center gap-1 cursor-pointer ${itemTypeFilter === 'product' ? 'bg-primary text-white shadow-sm' : 'text-slate-600 bg-slate-50 hover:bg-slate-100'}`}
               >
-                <Package size={isMultiPricingEnabled ? 15 : 18} /> المنتجات
+                <Package size={13} /> المنتجات
               </button>
               {canReorderPosItems && (
                 <button
                   type="button"
                   onClick={() => isSortMode ? setIsSortMode(false) : handleEnterSortMode()}
-                  className={`px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
+                  className={`px-2 py-1 text-[11px] rounded-lg font-bold transition-all flex items-center gap-1 cursor-pointer border ${
                     isSortMode
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-indigo-700 hover:border-indigo-300'
                   }`}
                   title="تعديل ترتيب عرض الخدمات والمنتجات في هذا الفرع"
                 >
-                  <ArrowUpDown size={14} />
+                  <ArrowUpDown size={12} />
                   <span>{isSortMode ? 'إغلاق الترتيب' : 'تعديل الترتيب'}</span>
                 </button>
               )}
@@ -4254,16 +4254,16 @@ export function POSScreen({
 
             {/* راديو بوتون لاختيار مستوى السعر (1، 2، 3) بجانبهم */}
             {isMultiPricingEnabled && (
-              <div className="flex items-center gap-1.5 sm:gap-2 bg-slate-50 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border border-slate-200 shadow-2xs">
-                <span className="text-[11px] sm:text-xs font-bold text-slate-500 whitespace-nowrap">السعر:</span>
-                <div className="flex items-center gap-1 sm:gap-1.5">
+              <div className="flex items-center gap-1 bg-slate-50 px-1.5 py-0.5 rounded-lg border border-slate-200 shadow-2xs">
+                <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">السعر:</span>
+                <div className="flex items-center gap-1">
                   {([1, 2, 3] as const).map(tier => {
                     const isChecked = selectedPriceTier === tier;
                     return (
                       <label
                         key={tier}
                         onClick={() => handleSelectPriceTier(tier)}
-                        className={`flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-md text-xs font-bold cursor-pointer transition-all border select-none ${
+                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-bold cursor-pointer transition-all border select-none ${
                           isChecked 
                             ? 'bg-primary text-white border-primary shadow-xs' 
                             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -4276,9 +4276,9 @@ export function POSScreen({
                           value={tier}
                           checked={isChecked}
                           onChange={() => handleSelectPriceTier(tier)}
-                          className="w-3.5 h-3.5 accent-primary cursor-pointer"
+                          className="w-3 h-3 accent-primary cursor-pointer"
                         />
-                        <span className="text-xs font-black">{tier}</span>
+                        <span className="text-[11px] font-black">{tier}</span>
                       </label>
                     );
                   })}
@@ -4288,15 +4288,15 @@ export function POSScreen({
           </div>
 
           {/* تعيين منفذ جميع خدمات السلة دفعة واحدة - تم نقله هنا لعدم التأثير على مساحة السلة */}
-          <div className="flex items-center gap-1.5 bg-gradient-to-r from-indigo-50/90 to-purple-50/90 border border-indigo-200/80 px-2.5 py-1 rounded-xl shadow-2xs">
-            <span className="text-xs font-black text-indigo-950 flex items-center gap-1 shrink-0 whitespace-nowrap">
-              <Scissors size={13} className="text-indigo-600 stroke-[2.5]" />
+          <div className="flex items-center gap-1 bg-gradient-to-r from-indigo-50/90 to-purple-50/90 border border-indigo-200/80 px-2 py-0.5 rounded-lg shadow-2xs">
+            <span className="text-[11px] font-black text-indigo-950 flex items-center gap-1 shrink-0 whitespace-nowrap">
+              <Scissors size={12} className="text-indigo-600 stroke-[2.5]" />
               <span>منفذ الخدمات:</span>
             </span>
             <select
               value={bulkBarberId}
               onChange={(e) => setBulkBarberId(e.target.value)}
-              className="text-xs bg-white border border-indigo-200 text-indigo-950 font-bold rounded-lg px-2.5 py-1 outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 shadow-2xs cursor-pointer transition-colors w-40 sm:w-48"
+              className="text-[11px] bg-white border border-indigo-200 text-indigo-950 font-bold rounded-md px-2 py-0.5 outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 shadow-2xs cursor-pointer transition-colors w-36 sm:w-44"
             >
               <option value="">اختر الموظف (حلاق / كوافير)...</option>
               {performerEmployees.map(emp => (
@@ -4309,21 +4309,21 @@ export function POSScreen({
               type="button"
               onClick={handleApplyBulkBarber}
               disabled={!bulkBarberId}
-              className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white text-xs font-black px-3 py-1 rounded-lg shadow-xs transition-all active:scale-95 cursor-pointer shrink-0 flex items-center gap-1"
+              className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white text-[11px] font-black px-2.5 py-0.5 rounded-md shadow-xs transition-all active:scale-95 cursor-pointer shrink-0 flex items-center gap-1"
               title="تعبئة جميع الخدمات في السلة بنفس اسم الموظف كمنفذ للخدمة"
             >
-              <UserCheck size={13} className="shrink-0" />
+              <UserCheck size={12} className="shrink-0" />
               <span>إضافة</span>
             </button>
           </div>
         </div>
 
-        {/* Categories Bar */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 lg:pb-4 no-scrollbar">
+        {/* Categories Bar - عرض جميع الأقسام بدون سكرول بخط وحجم مضغوط */}
+        <div className="flex flex-wrap items-center gap-1.5 mb-2">
           {/* زر الكل (All) دائماً في البداية */}
           <button
             onClick={() => setSelectedCategory('all')}
-            className={`whitespace-nowrap px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm border cursor-pointer ${
+            className={`whitespace-nowrap px-3 py-1 rounded-full font-bold text-[11px] leading-tight transition-all shadow-2xs border cursor-pointer ${
               selectedCategory === 'all' 
                 ? 'bg-primary border-primary text-white shadow-primary/20' 
                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -4337,7 +4337,7 @@ export function POSScreen({
             <button
               key={cat.id}
               onClick={() => setSelectedCategory(cat.id)}
-              className={`whitespace-nowrap px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm border cursor-pointer ${
+              className={`whitespace-nowrap px-3 py-1 rounded-full font-bold text-[11px] leading-tight transition-all shadow-2xs border cursor-pointer ${
                 selectedCategory === cat.id 
                   ? 'bg-primary border-primary text-white shadow-primary/20' 
                   : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
